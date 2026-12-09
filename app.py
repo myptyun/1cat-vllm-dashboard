@@ -215,11 +215,33 @@ def init_power_db() -> None:
     """Initialize SQLite database for power history."""
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(DB_PATH))
+
+    # Migrate: check if old schema exists and recreate
+    cursor = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='power_daily'")
+    if cursor.fetchone():
+        # Check if migration needed (old schema has total_kwh, new has consumption_kwh)
+        cols = [row[1] for row in conn.execute("PRAGMA table_info(power_daily)").fetchall()]
+        if "consumption_kwh" not in cols:
+            conn.execute("DROP TABLE power_daily")
+
     conn.execute("""
         CREATE TABLE IF NOT EXISTS power_daily (
             date TEXT PRIMARY KEY,
             max_power_w REAL DEFAULT 0,
-            total_kwh REAL DEFAULT 0,
+            min_meter_kwh REAL DEFAULT 0,
+            max_meter_kwh REAL DEFAULT 0,
+            consumption_kwh REAL DEFAULT 0,
+            samples INTEGER DEFAULT 0,
+            updated_at TEXT
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS power_daily (
+            date TEXT PRIMARY KEY,
+            max_power_w REAL DEFAULT 0,
+            min_meter_kwh REAL DEFAULT 0,
+            max_meter_kwh REAL DEFAULT 0,
+            consumption_kwh REAL DEFAULT 0,
             samples INTEGER DEFAULT 0,
             updated_at TEXT
         )
@@ -239,7 +261,11 @@ def init_power_db() -> None:
 
 
 def save_power_sample(power_w: float, total_kwh: float) -> None:
-    """Save a power sample to the database."""
+    """Save a power sample and update daily consumption.
+
+    Daily consumption is calculated as: max_meter - min_meter for that day.
+    This gives the incremental usage from midnight onwards.
+    """
     now = datetime.now()
     date_str = now.strftime("%Y-%m-%d")
     timestamp = now.isoformat(timespec="seconds")
@@ -253,19 +279,21 @@ def save_power_sample(power_w: float, total_kwh: float) -> None:
                 (timestamp, power_w, total_kwh, date_str)
             )
 
-            # Update daily summary
+            # Update daily summary: track min/max meter readings and max power
             conn.execute("""
-                INSERT INTO power_daily (date, max_power_w, total_kwh, samples, updated_at)
-                VALUES (?, ?, ?, 1, ?)
+                INSERT INTO power_daily (date, max_power_w, min_meter_kwh, max_meter_kwh, consumption_kwh, samples, updated_at)
+                VALUES (?, ?, ?, ?, ?, 1, ?)
                 ON CONFLICT(date) DO UPDATE SET
                     max_power_w = MAX(max_power_w, excluded.max_power_w),
-                    total_kwh = excluded.total_kwh,
+                    min_meter_kwh = MIN(min_meter_kwh, excluded.min_meter_kwh),
+                    max_meter_kwh = MAX(max_meter_kwh, excluded.max_meter_kwh),
+                    consumption_kwh = MAX(max_meter_kwh, excluded.max_meter_kwh) - MIN(min_meter_kwh, excluded.min_meter_kwh),
                     samples = samples + 1,
                     updated_at = excluded.updated_at
-            """, (date_str, power_w, total_kwh, timestamp))
+            """, (date_str, power_w, total_kwh, total_kwh, 0, timestamp))
 
-            # Cleanup old samples (keep 90 days)
-            cutoff = (now - timedelta(days=90)).strftime("%Y-%m-%d")
+            # Cleanup old samples (keep 365 days for yearly stats)
+            cutoff = (now - timedelta(days=365)).strftime("%Y-%m-%d")
             conn.execute("DELETE FROM power_samples WHERE date < ?", (cutoff,))
             conn.execute("DELETE FROM power_daily WHERE date < ?", (cutoff,))
 
@@ -280,6 +308,8 @@ def get_power_stats() -> dict[str, Any]:
     today = now.strftime("%Y-%m-%d")
     yesterday = (now - timedelta(days=1)).strftime("%Y-%m-%d")
     month_start = (now - timedelta(days=30)).strftime("%Y-%m-%d")
+    week_start = (now - timedelta(days=7)).strftime("%Y-%m-%d")
+    year_start = (now - timedelta(days=365)).strftime("%Y-%m-%d")
 
     with _power_db_lock:
         conn = sqlite3.connect(str(DB_PATH))
@@ -287,39 +317,37 @@ def get_power_stats() -> dict[str, Any]:
         try:
             # Today's data
             today_row = conn.execute(
-                "SELECT total_kwh FROM power_daily WHERE date = ?", (today,)
+                "SELECT consumption_kwh FROM power_daily WHERE date = ?", (today,)
             ).fetchone()
-            today_kwh = today_row["total_kwh"] if today_row else 0
+            today_kwh = today_row["consumption_kwh"] if today_row else 0
 
             # Yesterday's data
             yesterday_row = conn.execute(
-                "SELECT total_kwh FROM power_daily WHERE date = ?", (yesterday,)
+                "SELECT consumption_kwh FROM power_daily WHERE date = ?", (yesterday,)
             ).fetchone()
-            yesterday_kwh = yesterday_row["total_kwh"] if yesterday_row else 0
+            yesterday_kwh = yesterday_row["consumption_kwh"] if yesterday_row else 0
 
             # Last 30 days total
             month_row = conn.execute(
-                "SELECT SUM(total_kwh) as total FROM power_daily WHERE date >= ?", (month_start,)
+                "SELECT SUM(consumption_kwh) as total FROM power_daily WHERE date >= ?", (month_start,)
             ).fetchone()
             month_kwh = month_row["total"] if month_row and month_row["total"] else 0
 
             # Weekly data (last 7 days)
-            week_start = (now - timedelta(days=7)).strftime("%Y-%m-%d")
             week_rows = conn.execute("""
-                SELECT date, total_kwh FROM power_daily
+                SELECT date, consumption_kwh FROM power_daily
                 WHERE date >= ? ORDER BY date
             """, (week_start,)).fetchall()
 
             # Monthly data (last 30 days)
             month_rows = conn.execute("""
-                SELECT date, total_kwh FROM power_daily
+                SELECT date, consumption_kwh FROM power_daily
                 WHERE date >= ? ORDER BY date
             """, (month_start,)).fetchall()
 
             # Yearly data (group by month for last 12 months)
-            year_start = (now - timedelta(days=365)).strftime("%Y-%m-%d")
             year_rows = conn.execute("""
-                SELECT strftime('%Y-%m', date) as month, SUM(total_kwh) as kwh
+                SELECT strftime('%Y-%m', date) as month, SUM(consumption_kwh) as kwh
                 FROM power_daily WHERE date >= ?
                 GROUP BY month ORDER BY month
             """, (year_start,)).fetchall()
@@ -328,8 +356,8 @@ def get_power_stats() -> dict[str, Any]:
                 "today_kwh": round(today_kwh, 3),
                 "yesterday_kwh": round(yesterday_kwh, 3),
                 "month_kwh": round(month_kwh, 3),
-                "weekly": [{"date": r["date"], "kwh": round(r["total_kwh"], 3)} for r in week_rows],
-                "monthly": [{"date": r["date"], "kwh": round(r["total_kwh"], 3)} for r in month_rows],
+                "weekly": [{"date": r["date"], "kwh": round(r["consumption_kwh"], 3)} for r in week_rows],
+                "monthly": [{"date": r["date"], "kwh": round(r["consumption_kwh"], 3)} for r in month_rows],
                 "yearly": [{"month": r["month"], "kwh": round(r["kwh"], 3)} for r in year_rows],
             }
         finally:

@@ -649,6 +649,14 @@ function renderPower(power) {
 
   // Main cards
   safeText("powerCurrentW", power.active_power_w != null ? number(power.active_power_w, 1) : "--");
+
+  // Detail grid
+  safeText("powerVoltage", power.voltage_v != null ? `${number(power.voltage_v, 2)} V` : "-- V");
+  safeText("powerCurrent", power.current_a != null ? `${number(power.current_a, 3)} A` : "-- A");
+  safeText("powerTotalKwh", power.total_energy_kwh != null ? `${number(power.total_energy_kwh, 3)} kWh` : "-- kWh");
+  safeText("powerFactor", power.power_factor != null ? number(power.power_factor, 3) : "--");
+  safeText("powerFreq", power.frequency_hz != null ? `${number(power.frequency_hz, 2)} Hz` : "-- Hz");
+  safeText("powerTemp", power.temperature_c != null ? `${number(power.temperature_c, 1)} °C` : "-- °C");
 }
 
 async function fetchPowerStats() {
@@ -744,20 +752,20 @@ function drawPowerChart() {
     ctx.fillText((maxVal * (4 - i) / 4).toFixed(1), padding.left - 4, y + 3);
   }
 
-  // Bars
+  // Bars - dark blue style like reference
   data.forEach((d, i) => {
     const x = padding.left + gap + i * (barW + gap);
     const barH = (d.value / maxVal) * plotH;
     const y = padding.top + plotH - barH;
 
-    // Bar gradient
+    // Dark blue bar with gradient
     const grad = ctx.createLinearGradient(x, y, x, padding.top + plotH);
-    grad.addColorStop(0, "rgba(36, 213, 232, 0.8)");
-    grad.addColorStop(1, "rgba(36, 213, 232, 0.3)");
+    grad.addColorStop(0, "rgba(59, 130, 246, 0.9)");
+    grad.addColorStop(1, "rgba(37, 99, 235, 0.6)");
     ctx.fillStyle = grad;
 
     // Rounded top
-    const r = Math.min(3, barW / 2);
+    const r = Math.min(2, barW / 2);
     ctx.beginPath();
     ctx.moveTo(x + r, y);
     ctx.lineTo(x + barW - r, y);
@@ -778,7 +786,7 @@ function drawPowerChart() {
     if (d.value > 0) {
       ctx.fillStyle = "#e7f3f9";
       ctx.font = "10px Segoe UI";
-      ctx.fillText(d.value.toFixed(1), x + barW / 2, y - 4);
+      ctx.fillText(d.value.toFixed(2), x + barW / 2, y - 4);
     }
   });
 }

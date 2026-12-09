@@ -219,6 +219,8 @@
         <div><p class="eyebrow">POWER</p><h2>用电信息</h2></div>
         <span id="powerStatus" class="badge muted">离线</span>
       </div>
+
+      <!-- 主要用电数据 -->
       <div class="power-main-grid">
         <article class="power-main-card">
           <div class="power-main-value"><b id="powerCurrentW">--</b><small>W</small></div>
@@ -238,6 +240,16 @@
         </article>
       </div>
 
+      <!-- 详细电力参数 -->
+      <div class="power-detail-grid">
+        <div class="power-detail-item"><span>电压</span><strong id="powerVoltage">-- V</strong></div>
+        <div class="power-detail-item"><span>电流</span><strong id="powerCurrent">-- A</strong></div>
+        <div class="power-detail-item"><span>有功总电量</span><strong id="powerTotalKwh">-- kWh</strong></div>
+        <div class="power-detail-item"><span>功率因数</span><strong id="powerFactor">--</strong></div>
+        <div class="power-detail-item"><span>频率</span><strong id="powerFreq">-- Hz</strong></div>
+        <div class="power-detail-item"><span>温度</span><strong id="powerTemp">-- °C</strong></div>
+      </div>
+
       <!-- 可折叠统计图 -->
       <div class="power-chart-toggle" id="powerChartToggle">
         <span>▼ 用电统计</span>
@@ -249,10 +261,13 @@
           <button class="power-tab" data-range="year">年</button>
         </div>
         <div class="power-chart-summary">
-          <b id="powerChartTotal">0</b><small>度</small>
+          <div class="power-chart-total">
+            <b id="powerChartTotal">0</b><small>度</small>
+          </div>
           <span id="powerChartDate">--</span>
         </div>
-        <canvas id="powerChartCanvas" height="160"></canvas>
+        <div class="power-chart-label">电量</div>
+        <canvas id="powerChartCanvas" height="180"></canvas>
       </div>
     </section>
 

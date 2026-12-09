@@ -576,6 +576,32 @@ pre {
   font-size: clamp(10px, 1vw, 13px);
   margin-top: 6px;
 }
+.power-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+  margin: 12px 0;
+  padding: 12px;
+  border-radius: 12px;
+  background: rgba(5, 12, 18, 0.4);
+  border: 1px solid var(--line);
+}
+.power-detail-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.power-detail-item span {
+  color: var(--muted);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.power-detail-item strong {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
 .power-chart-toggle {
   cursor: pointer;
   color: var(--cyan);
@@ -619,26 +645,35 @@ pre {
 .power-chart-summary {
   display: flex;
   align-items: baseline;
-  gap: 8px;
-  margin-bottom: 12px;
+  justify-content: space-between;
+  margin-bottom: 8px;
 }
-.power-chart-summary b {
-  font-size: 28px;
+.power-chart-total {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+}
+.power-chart-total b {
+  font-size: 32px;
   font-weight: 800;
   color: var(--text);
 }
-.power-chart-summary small {
+.power-chart-total small {
   color: var(--muted);
-  font-size: 13px;
+  font-size: 14px;
 }
 .power-chart-summary span {
   color: var(--muted);
   font-size: 12px;
-  margin-left: auto;
+}
+.power-chart-label {
+  color: var(--muted);
+  font-size: 12px;
+  margin-bottom: 8px;
 }
 #powerChartCanvas {
   width: 100%;
-  height: 160px;
+  height: 180px;
   display: block;
 }
 
@@ -660,6 +695,7 @@ pre {
   .core-metrics-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .speed-card { grid-column: span 3; }
   .power-main-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .power-detail-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .inference-detail-grid { grid-template-columns: 1fr; }
   .metric-grid, .power-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .core-card { min-height: 140px; max-height: none; }
@@ -678,6 +714,7 @@ pre {
   .speed-number { font-size: 24px; }
   .core-card { min-height: 120px; }
   .power-main-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .power-detail-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 520px) {
   .core-metrics-grid { grid-template-columns: 1fr; }
@@ -688,4 +725,5 @@ pre {
   .panel { padding: 14px; }
   .log-actions .subtle { display: none; }
   .power-main-grid { grid-template-columns: 1fr; }
+  .power-detail-grid { grid-template-columns: 1fr; }
 }
