@@ -10,7 +10,7 @@
 </head>
 <body>
   <header class="topbar">
-    <div>
+    <div class="topbar-left">
       <p class="eyebrow">1CAT INFERENCE OPERATIONS</p>
       <h1>vLLM 监控面板</h1>
     </div>
@@ -24,64 +24,152 @@
   </header>
 
   <main>
-    <section class="hero-grid">
-      <article class="panel model-panel">
-        <div class="panel-title">
-          <span>当前模型</span>
-          <span id="containerBadge" class="badge muted">UNKNOWN</span>
-        </div>
-        <div class="model-title-row">
-          <h2 id="modelName">未加载</h2>
-          <div id="modelTags" class="tags"></div>
-        </div>
-        <div class="model-meta">
-          <div><span>目标容器</span><strong id="containerName">-</strong></div>
-          <div><span>运行时长</span><strong id="uptime">-</strong></div>
-          <div><span>健康接口延迟</span><strong id="latency">-</strong></div>
-          <div><span>重启次数</span><strong id="restartCount">-</strong></div>
-        </div>
-      </article>
-
-      <article class="panel control-panel">
-        <div class="panel-title"><span>容器控制</span><span id="imageName" class="subtle">-</span></div>
-        <div class="control-status">
-          <strong id="controlState">读取中</strong>
-          <span id="resourceSummary">CPU - · RAM -</span>
-        </div>
-      </article>
-    </section>
-
-    <section class="metric-grid">
-      <article class="metric-card">
-        <span>生成吞吐（采样窗口）</span>
-        <strong><b id="generationTps">0</b><small>tok/s</small></strong>
-        <em id="throughputSource">等待吞吐样本</em>
-      </article>
-      <article class="metric-card">
-        <span>预填充吞吐（采样窗口）</span>
-        <strong><b id="promptTps">0</b><small>tok/s</small></strong>
-        <em id="lastActivity">暂无活动</em>
-      </article>
-      <article class="metric-card">
-        <span>运行 / 等待</span>
-        <strong><b id="requestQueue">0 / 0</b><small>请求</small></strong>
-        <em id="requestsTotal">累计 0</em>
-      </article>
-      <article class="metric-card">
-        <span>KV Cache</span>
-        <strong><b id="kvUsage">0</b><small>%</small></strong>
-        <div class="progress"><i id="kvBar"></i></div>
-      </article>
-    </section>
-
-    <section>
-      <div class="section-heading">
-        <div><p class="eyebrow">HARDWARE</p><h2>GPU 实时状态</h2></div>
-        <span id="gpuSummary" class="subtle">等待 GPU 数据</span>
+    <!-- 第一行：模型状态栏 -->
+    <section class="model-status-bar">
+      <div class="msb-left">
+        <span id="phaseDot" class="phase-dot"></span>
+        <span id="phaseLabel" class="phase-text">--</span>
       </div>
-      <div id="gpuGrid" class="gpu-grid"></div>
+      <div class="msb-center">
+        <div class="progress msb-progress"><i id="phaseProgressBar" style="width:0%"></i></div>
+        <span id="phaseDesc" class="phase-desc">等待推理状态</span>
+      </div>
+      <div class="msb-right">
+        <span id="msbTokens">0 tokens</span>
+        <span class="msb-sep">·</span>
+        <span id="msbTps">0 tok/s</span>
+      </div>
     </section>
 
+    <!-- 第二行：核心指标卡片（6列网格） -->
+    <section class="core-metrics-grid">
+      <article class="core-card" id="cardModel">
+        <div class="cc-title">模型</div>
+        <div class="cc-main" id="ccModelName">未加载</div>
+        <div class="cc-sub" id="ccModelSub">--</div>
+        <div class="cc-tags" id="ccModelTags"></div>
+      </article>
+
+      <article class="core-card" id="cardSpeed">
+        <div class="cc-title">Speed</div>
+        <div class="cc-main"><b id="ccDecodeTps">0</b><small>tok/s</small></div>
+        <div class="cc-sub">Prefill <b id="ccPromptTps">0</b> tok/s</div>
+        <div class="cc-extra">
+          <div><span>Decode avg</span><strong id="ccDecodeAvg">-</strong></div>
+          <div><span>Prefill avg</span><strong id="ccPrefillAvg">-</strong></div>
+          <div><span>每请求</span><strong id="ccPerRequest">-</strong></div>
+        </div>
+        <canvas id="sparkSpeed" class="sparkline"></canvas>
+      </article>
+
+      <article class="core-card" id="cardGpuLoad">
+        <div class="cc-title">GPU Load</div>
+        <div class="cc-main"><b id="ccGpuLoad">0%</b></div>
+        <div class="cc-sub" id="ccGpuLoadSub">--</div>
+        <div class="cc-gpu-tags" id="ccGpuLoadTags"></div>
+        <canvas id="sparkGpuLoad" class="sparkline"></canvas>
+      </article>
+
+      <article class="core-card" id="cardVram">
+        <div class="cc-title">VRAM</div>
+        <div class="cc-main" id="ccVramMain">0 / 0 GB</div>
+        <div class="cc-sub" id="ccVramSub">--</div>
+        <div class="cc-gpu-tags" id="ccVramTags"></div>
+      </article>
+
+      <article class="core-card" id="cardGpuTemp">
+        <div class="cc-title">GPU Temp</div>
+        <div class="cc-main"><b id="ccGpuTempMax">0°C</b></div>
+        <div class="cc-sub" id="ccGpuTempSub">--</div>
+        <div class="cc-gpu-tags" id="ccGpuTempTags"></div>
+      </article>
+
+      <article class="core-card" id="cardPower">
+        <div class="cc-title">Power</div>
+        <div class="cc-main"><b id="ccPowerTotal">0 W</b></div>
+        <div class="cc-sub" id="ccPowerSub">--</div>
+        <div class="cc-gpu-tags" id="ccPowerTags"></div>
+      </article>
+    </section>
+
+    <!-- 第三行：硬件信息（3列） -->
+    <section class="hw-info-grid">
+      <article class="hw-card">
+        <div class="hw-title">PCIe</div>
+        <div class="hw-value" id="hwPcie">Gen3 x16</div>
+      </article>
+      <article class="hw-card">
+        <div class="hw-title">CPU</div>
+        <div class="hw-value" id="hwCpu">--</div>
+        <div class="hw-sub" id="hwCpuSub"></div>
+      </article>
+      <article class="hw-card">
+        <div class="hw-title">Disk</div>
+        <div class="hw-value" id="hwDisk">--</div>
+      </article>
+    </section>
+
+    <!-- 第四行：推理详情（2列） -->
+    <section class="inference-detail-grid">
+      <!-- 左：上下文占用 -->
+      <article class="panel context-panel">
+        <div class="panel-title"><span>上下文占用</span></div>
+        <div class="context-body">
+          <div class="context-ring-wrap">
+            <canvas id="kvRingCanvas" width="160" height="160"></canvas>
+            <div class="kv-ring-center">
+              <b id="kvRingPercent">0%</b>
+              <span id="kvRingDetail">0/0k</span>
+            </div>
+          </div>
+          <div class="context-stats">
+            <div class="ctx-stat"><span class="ctx-dot cached"></span><span>Cached:</span><strong id="ctxCached">0</strong></div>
+            <div class="ctx-stat"><span class="ctx-dot read"></span><span>已读入:</span><strong id="ctxRead">0</strong></div>
+            <div class="ctx-stat"><span class="ctx-dot active"></span><span>Active:</span><strong id="ctxActive">0</strong></div>
+            <div class="ctx-stat"><span class="ctx-dot free"></span><span>Free:</span><strong id="ctxFree">0</strong></div>
+          </div>
+        </div>
+        <div class="context-info-bars" id="contextInfoBars"></div>
+      </article>
+
+      <!-- 右：Recent Requests 表格 -->
+      <article class="panel requests-panel">
+        <div class="panel-title"><span>Recent Requests</span><span id="requestsCount" class="subtle">0 条</span></div>
+        <div class="requests-table-wrap">
+          <table class="requests-table">
+            <thead>
+              <tr>
+                <th>时间</th>
+                <th>状态</th>
+                <th>PREFILL T/S</th>
+                <th>DECODE T/S</th>
+                <th>运行/等待</th>
+                <th>KV%</th>
+                <th>请求数</th>
+              </tr>
+            </thead>
+            <tbody id="requestsBody">
+              <tr><td colspan="7" class="empty-row">暂无请求数据</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </article>
+    </section>
+
+    <!-- 第五行：会话缓存 -->
+    <section class="session-cache-panel panel">
+      <div class="panel-title"><span>会话缓存</span></div>
+      <div class="session-cache-grid">
+        <div class="sc-item"><span>模型会话</span><strong id="scSessions">0/0</strong></div>
+        <div class="sc-item"><span>内存 (RAM)</span><strong id="scRam">0 / 0 GB</strong></div>
+        <div class="sc-item"><span>Last request</span><strong id="scLastReq">--</strong></div>
+        <div class="sc-item"><span>Reused since start</span><strong id="scReused">0 tokens</strong></div>
+        <div class="sc-item"><span>Parked / restored</span><strong id="scParked">--</strong></div>
+        <div class="sc-item"><span>Last switch</span><strong id="scLastSwitch">--</strong></div>
+      </div>
+    </section>
+
+    <!-- 第六行：图表区域 -->
     <section class="chart-grid">
       <article class="panel chart-panel">
         <div class="panel-title"><span>生成吞吐趋势</span><span id="generationChartMax">窗口峰值 0 tok/s</span></div>
@@ -100,22 +188,7 @@
       </article>
     </section>
 
-    <section id="strataSection" class="hidden">
-      <div class="section-heading">
-        <div><p class="eyebrow">STRATA</p><h2>Strata 增强监控</h2></div>
-        <span id="strataSummary" class="subtle">等待数据</span>
-      </div>
-
-      <div id="strataGpuGrid" class="gpu-grid"></div>
-
-      <div class="detail-grid">
-        <article class="panel">
-          <div class="panel-title"><span>系统资源 (Strata)</span><span id="strataEnergy">能耗 --</span></div>
-          <div class="stat-list" id="strataSystemStats"></div>
-        </article>
-      </div>
-    </section>
-
+    <!-- 电力监控 -->
     <section id="powerSection" class="hidden">
       <div class="section-heading">
         <div><p class="eyebrow">POWER</p><h2>电力监控</h2></div>
@@ -157,6 +230,7 @@
       </div>
     </section>
 
+    <!-- 累计指标 + 容器资源 -->
     <section class="detail-grid">
       <article class="panel">
         <div class="panel-title"><span>累计指标</span><span>vLLM /metrics</span></div>
@@ -188,6 +262,7 @@
       </article>
     </section>
 
+    <!-- 延迟样本 -->
     <section class="panel">
       <div class="panel-title"><span>最近一次请求延迟样本</span><span id="recentLatencyAt">等待新样本</span></div>
       <div class="stat-list latency-list">
@@ -198,6 +273,7 @@
       </div>
     </section>
 
+    <!-- 运行日志 -->
     <section class="panel log-panel">
       <div class="panel-title">
         <span>运行日志</span>
@@ -210,6 +286,7 @@
       <pre id="logBox">正在读取日志...</pre>
     </section>
 
+    <!-- 错误面板 -->
     <section id="errorPanel" class="error-panel hidden"></section>
   </main>
 

@@ -3,6 +3,7 @@
 const byId = (id) => document.getElementById(id);
 let dashboardState = null;
 let autoLogs = true;
+let sparkHistory = [];
 
 function number(value, digits = 1) {
   return Number(value || 0).toLocaleString("zh-CN", {
@@ -31,6 +32,27 @@ function latency(value) {
   return value == null ? "-" : `${number(value, value >= 100 ? 0 : 2)} ms`;
 }
 
+function hexToRgba(hex, alpha) {
+  const r = parseInt(hex.slice(1, 3), 16);
+  const g = parseInt(hex.slice(3, 5), 16);
+  const b = parseInt(hex.slice(5, 7), 16);
+  return `rgba(${r},${g},${b},${alpha})`;
+}
+
+function escapeHtml(value) {
+  const node = document.createElement("span");
+  node.textContent = String(value);
+  return node.innerHTML;
+}
+
+function formatTokens(value) {
+  const n = Number(value || 0);
+  if (n >= 1e9) return `${(n / 1e9).toFixed(2)}B`;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(0)}k`;
+  return n.toString();
+}
+
 function throughputText(metrics) {
   if (metrics.throughput_note === "kv_cache_growing_without_token_counters") {
     return `请求运行中，KV +${number(metrics.kv_cache_growth_per_min, 2)}%/min；vLLM 暂未上报新增 token`;
@@ -46,133 +68,345 @@ function throughputText(metrics) {
     : "Prometheus 累计计数差值";
 }
 
-function renderTags(model) {
-  const values = [
-    model.quantization && `量化 ${model.quantization}`,
-    model.dtype && `精度 ${model.dtype}`,
-    model.max_model_len && `上下文 ${number(model.max_model_len, 0)}`,
-    model.tensor_parallel_size && `TP ${model.tensor_parallel_size}`,
-    model.gpu_memory_utilization && `显存目标 ${Number(model.gpu_memory_utilization) * 100}%`,
-    model.max_num_seqs && `并发 ${model.max_num_seqs}`,
-    model.max_num_batched_tokens && `Batch ${model.max_num_batched_tokens}`,
-    model.attention_backend && `Attention ${model.attention_backend}`,
-  ].filter(Boolean);
-  byId("modelTags").innerHTML = values.map((value) => `<span class="tag">${escapeHtml(value)}</span>`).join("");
+// === Row 1: Model Status Bar ===
+function renderStatusBar(data) {
+  const metrics = data.metrics;
+  const running = metrics.running_requests || 0;
+  const genTps = metrics.generation_tps || 0;
+  const promptTps = metrics.prompt_tps || 0;
+
+  let phase = "idle";
+  let phaseLabel = "空闲";
+  let phaseDesc = "无活跃请求";
+  let progressWidth = 0;
+
+  if (!data.service.healthy) {
+    phase = "error";
+    phaseLabel = "服务异常";
+    phaseDesc = "推理服务未响应";
+  } else if (running > 0 && genTps > 0) {
+    phase = "generating";
+    phaseLabel = `生成中 ${number(genTps)} tok/s`;
+    phaseDesc = throughputText(metrics);
+    progressWidth = Math.min(metrics.kv_cache_usage || 0, 100);
+  } else if (running > 0 && promptTps > 0) {
+    phase = "reading";
+    phaseLabel = `Prefill ${number(promptTps)} tok/s`;
+    phaseDesc = "正在预填充提示词";
+    progressWidth = 50;
+  } else if (running > 0) {
+    phase = "generating";
+    phaseLabel = "处理中";
+    phaseDesc = throughputText(metrics);
+    progressWidth = Math.min(metrics.kv_cache_usage || 0, 100);
+  } else if (metrics.waiting_requests > 0) {
+    phase = "loading";
+    phaseLabel = "等待中";
+    phaseDesc = `${metrics.waiting_requests} 个请求排队`;
+    progressWidth = 20;
+  }
+
+  const dot = byId("phaseDot");
+  dot.className = `phase-dot ${phase}`;
+  safeText("phaseLabel", phaseLabel);
+  safeText("phaseDesc", phaseDesc);
+  byId("phaseProgressBar").style.width = `${progressWidth}%`;
+
+  const totalTokens = (metrics.prompt_tokens_total || 0) + (metrics.generation_tokens_total || 0);
+  safeText("msbTokens", `${number(totalTokens, 0)} tokens`);
+  safeText("msbTps", `${number(genTps)} tok/s`);
 }
 
-function escapeHtml(value) {
-  const node = document.createElement("span");
-  node.textContent = String(value);
-  return node.innerHTML;
+// === Row 2: Core Metrics Cards ===
+function renderCoreMetrics(data) {
+  const model = data.model;
+  const metrics = data.metrics;
+  const gpus = data.gpus || [];
+  const gpusExtended = (data.strata && data.strata.gpus_extended) || gpus;
+  const system = (data.strata && data.strata.system) || {};
+
+  // Card 1: Model
+  safeText("ccModelName", model.id || "未加载");
+  const modelParts = [];
+  if (model.quantization) modelParts.push(model.quantization);
+  if (model.dtype) modelParts.push(model.dtype);
+  if (model.max_model_len) modelParts.push(`ctx ${formatTokens(model.max_model_len)}`);
+  if (model.tensor_parallel_size) modelParts.push(`TP${model.tensor_parallel_size}`);
+  safeText("ccModelSub", modelParts.join(" · ") || "--");
+
+  const tagsHtml = [];
+  if (model.gpu_memory_utilization) tagsHtml.push(`<span class="tag">显存${Number(model.gpu_memory_utilization) * 100}%</span>`);
+  if (model.max_num_seqs) tagsHtml.push(`<span class="tag">并发${model.max_num_seqs}</span>`);
+  if (model.attention_backend) tagsHtml.push(`<span class="tag">${escapeHtml(model.attention_backend)}</span>`);
+  byId("ccModelTags").innerHTML = tagsHtml.join("");
+
+  // Card 2: Speed
+  safeText("ccDecodeTps", number(metrics.generation_tps));
+  safeText("ccPromptTps", number(metrics.prompt_tps));
+  safeText("ccDecodeAvg", latency(metrics.recent_decode_ms));
+  safeText("ccPrefillAvg", latency(metrics.recent_prefill_ms));
+  safeText("ccPerRequest", latency(metrics.recent_e2e_ms));
+
+  // Card 3: GPU Load
+  const avgUtil = gpus.length ? gpus.reduce((s, g) => s + (g.utilization || 0), 0) / gpus.length : 0;
+  safeText("ccGpuLoad", `${Math.round(avgUtil)}%`);
+  safeText("ccGpuLoadSub", `${gpus.length} 张 GPU`);
+  byId("ccGpuLoadTags").innerHTML = gpus.map((g) =>
+    `<span class="gpu-tag">GPU${g.index} ${Math.round(g.utilization)}%</span>`
+  ).join("");
+
+  // Card 4: VRAM
+  const usedMiB = gpus.reduce((s, g) => s + (g.memory_used || 0), 0);
+  const totalMiB = gpus.reduce((s, g) => s + (g.memory_total || 0), 0);
+  const usedGB = usedMiB / 1024;
+  const totalGB = totalMiB / 1024;
+  safeText("ccVramMain", `${number(usedGB)} / ${number(totalGB)} GB`);
+  const vramPct = totalMiB ? Math.round(usedMiB / totalMiB * 100) : 0;
+  safeText("ccVramSub", `${vramPct}% 使用`);
+  byId("ccVramTags").innerHTML = gpus.map((g) =>
+    `<span class="gpu-tag">GPU${g.index} ${number((g.memory_used || 0) / 1024)}G</span>`
+  ).join("");
+
+  // Card 5: GPU Temp
+  const maxTemp = gpus.length ? Math.max(...gpus.map((g) => g.temperature || 0)) : 0;
+  safeText("ccGpuTempMax", `${Math.round(maxTemp)}°C`);
+  safeText("ccGpuTempSub", gpus.length ? `最高 ${Math.round(maxTemp)}°C` : "--");
+  byId("ccGpuTempTags").innerHTML = gpus.map((g) =>
+    `<span class="gpu-tag">GPU${g.index} ${Math.round(g.temperature)}°</span>`
+  ).join("");
+
+  // Card 6: Power
+  const totalPower = gpus.length ? gpus.reduce((s, g) => s + (g.power || 0), 0) : 0;
+  safeText("ccPowerTotal", `${Math.round(totalPower)} W`);
+  safeText("ccPowerSub", gpus.length ? `${gpus.length} 张 GPU 合计` : "--");
+  byId("ccPowerTags").innerHTML = gpus.map((g) =>
+    `<span class="gpu-tag">GPU${g.index} ${Math.round(g.power)}W</span>`
+  ).join("");
+
+  // Sparkline for speed
+  sparkHistory.push({ gen: metrics.generation_tps || 0, prompt: metrics.prompt_tps || 0 });
+  if (sparkHistory.length > 40) sparkHistory.shift();
+  drawSparkline("sparkSpeed", sparkHistory.map((h) => h.gen), "#24d5e8");
+  drawSparkline("sparkGpuLoad", sparkHistory.map((h) => h.gen), "#31d69b");
 }
 
-function renderGpus(gpus) {
-  const grid = byId("gpuGrid");
-  if (!gpus.length) {
-    grid.innerHTML = '<article class="gpu-card"><span class="subtle">暂无 GPU 数据，请检查目标容器中的 nvidia-smi。</span></article>';
-    safeText("gpuSummary", "未检测到 GPU");
+// === Row 3: Hardware Info ===
+function renderHardwareInfo(data) {
+  const gpusExtended = (data.strata && data.strata.gpus_extended) || [];
+  const system = (data.strata && data.strata.system) || {};
+  const diskRates = (data.strata && data.strata.disk_rates) || {};
+
+  // PCIe
+  const firstGpu = gpusExtended[0] || {};
+  if (firstGpu.pcie_gen != null) {
+    safeText("hwPcie", `Gen${firstGpu.pcie_gen} x${firstGpu.pcie_width || "?"}`);
+  } else {
+    safeText("hwPcie", "--");
+  }
+
+  // CPU
+  const container = data.container || {};
+  if (system.cpu_load != null) {
+    safeText("hwCpu", `${number(system.cpu_load)}%`);
+    const cpus = container.host_logical_cpus || 0;
+    const threads = cpus; // approximate
+    safeText("hwCpuSub", `${cpus} cores · ${threads} threads`);
+  } else {
+    safeText("hwCpu", container.cpu_percent ? `${number(container.cpu_percent)}%` : "--");
+    safeText("hwCpuSub", "");
+  }
+
+  // Disk
+  if (diskRates.read_mbs != null || diskRates.write_mbs != null) {
+    const r = diskRates.read_mbs != null ? `${number(diskRates.read_mbs)} MB/s` : "0";
+    const w = diskRates.write_mbs != null ? `${number(diskRates.write_mbs)} MB/s` : "0";
+    safeText("hwDisk", `${r} read, ${w} write`);
+  } else {
+    safeText("hwDisk", "--");
+  }
+}
+
+// === Row 4: Context Ring + Recent Requests ===
+function renderContextPanel(data) {
+  const metrics = data.metrics;
+  const model = data.model;
+  const gpus = data.gpus || [];
+
+  const kvUsage = metrics.kv_cache_usage || 0;
+  const maxModelLen = metrics.max_model_len || model.max_model_len || 0;
+  const kvTokens = maxModelLen ? Math.round(maxModelLen * kvUsage / 100) : 0;
+  const cached = metrics.prompt_tokens_cached_total || 0;
+  const running = metrics.running_requests || 0;
+  const freeTokens = maxModelLen ? Math.max(maxModelLen - kvTokens, 0) : 0;
+
+  safeText("kvRingPercent", `${Math.round(kvUsage)}%`);
+  safeText("kvRingDetail", maxModelLen ? `${formatTokens(kvTokens)}/${formatTokens(maxModelLen)}` : `${Math.round(kvUsage)}%`);
+
+  safeText("ctxCached", formatTokens(cached));
+  safeText("ctxRead", number(metrics.prompt_tokens_total || 0, 0));
+  safeText("ctxActive", number(running, 0));
+  safeText("ctxFree", maxModelLen ? formatTokens(freeTokens) : "--");
+
+  // Draw ring
+  drawKvRing("kvRingCanvas", kvUsage);
+
+  // Info bars
+  const system = (data.strata && data.strata.system) || {};
+  const temps = (data.strata && data.strata.temperatures) || {};
+  const maxTemp = gpus.length ? Math.max(...gpus.map((g) => g.temperature || 0)) : 0;
+  const infoBars = byId("contextInfoBars");
+  const items = [];
+  if (gpus.length) {
+    items.push({ label: "GPU 专家", value: `${gpus.length} 张` });
+  }
+  if (system.ram_used_gb != null) {
+    items.push({ label: "系统内存", value: `${number(system.ram_used_gb)} / ${number(system.ram_total_gb)} GB` });
+  }
+  items.push({ label: "GPU 温度", value: `${Math.round(maxTemp)}°C` });
+  infoBars.innerHTML = items.map((item) =>
+    `<div class="info-bar"><span>${escapeHtml(item.label)}</span><strong>${escapeHtml(item.value)}</strong></div>`
+  ).join("");
+}
+
+function renderRecentRequests(data) {
+  const stats = (data.metrics && data.metrics.recent_engine_stats) || [];
+  const body = byId("requestsBody");
+
+  if (!stats.length) {
+    body.innerHTML = '<tr><td colspan="7" class="empty-row">暂无请求数据</td></tr>';
+    safeText("requestsCount", "0 条");
     return;
   }
-  const used = gpus.reduce((sum, gpu) => sum + Number(gpu.memory_used || 0), 0);
-  const total = gpus.reduce((sum, gpu) => sum + Number(gpu.memory_total || 0), 0);
-  safeText("gpuSummary", `${gpus.length} 张 GPU · 显存 ${number(used / 1024)} / ${number(total / 1024)} GiB`);
-  grid.innerHTML = gpus.map((gpu) => {
-    const memoryPercent = gpu.memory_total ? gpu.memory_used / gpu.memory_total * 100 : 0;
-    return `
-      <article class="gpu-card">
-        <div class="gpu-head">
-          <strong>${escapeHtml(gpu.name)}</strong>
-          <span class="gpu-index">GPU ${gpu.index}</span>
-        </div>
-        <div class="gpu-top">
-          <div class="gpu-value">${number(gpu.utilization, 0)}<small>% UTIL</small></div>
-          <div class="progress"><i style="width:${Math.min(memoryPercent, 100)}%"></i></div>
-        </div>
-        <div class="gpu-stats">
-          <div><span>显存</span><strong>${number(gpu.memory_used / 1024)} / ${number(gpu.memory_total / 1024)} GiB</strong></div>
-          <div><span>温度</span><strong>${number(gpu.temperature, 0)} °C</strong></div>
-          <div><span>功耗 / 上限</span><strong>${number(gpu.power)} / ${number(gpu.power_limit, 0)} W</strong></div>
-          <div><span>显存占比</span><strong>${number(memoryPercent)}%</strong></div>
-        </div>
-      </article>`;
+
+  safeText("requestsCount", `${stats.length} 条`);
+  body.innerHTML = stats.slice(-100).reverse().map((item) => {
+    const active = item.running > 0 || item.generation_tps > 0;
+    const statusClass = active ? "req-status-ok" : "";
+    const statusText = active ? "运行中" : "空闲";
+    return `<tr>
+      <td>${escapeHtml(item.time || "--")}</td>
+      <td class="${statusClass}">${statusText}</td>
+      <td>${number(item.prompt_tps)}</td>
+      <td>${number(item.generation_tps)}</td>
+      <td>${item.running || 0} / ${item.waiting || 0}</td>
+      <td>${number(item.kv_cache_pct)}%</td>
+      <td>${item.request_count != null ? item.request_count : "-"}</td>
+    </tr>`;
   }).join("");
 }
 
-function renderState(data) {
-  dashboardState = data;
-  const container = data.container;
-  const service = data.service;
-  const model = data.model;
+// === Row 5: Session Cache ===
+function renderSessionCache(data) {
   const metrics = data.metrics;
-  const healthy = service.healthy;
+  const system = (data.strata && data.strata.system) || {};
+  const model = data.model;
 
-  byId("liveDot").className = `status-dot ${healthy ? "ok" : "bad"}`;
-  safeText("serviceStatus", healthy ? "推理服务正常" : container.running ? "推理 API 异常" : "目标容器未运行");
-  safeText("updatedAt", data.updated_at ? `更新 ${new Date(data.updated_at).toLocaleString("zh-CN")}` : "等待首次采集");
-  safeText("modelName", model.id || "未加载");
-  safeText("containerName", data.target.container);
-  safeText("uptime", container.running ? duration(container.uptime_seconds) : "-");
-  safeText("latency", service.latency_ms == null ? "-" : `${number(service.latency_ms)} ms`);
-  safeText("restartCount", number(container.restart_count, 0));
-  safeText("imageName", container.image);
-  safeText("controlState", container.status.toUpperCase());
-  safeText("resourceSummary", `CPU ${number(container.cpu_cores, 2)} 核 / 整机 ${number(container.cpu_host_percent)}% · RAM ${number(container.memory_percent)}%`);
-  safeText("containerId", container.id);
+  const maxNumSeqs = model.max_num_seqs || 0;
+  const running = metrics.running_requests || 0;
+  safeText("scSessions", `${running}/${maxNumSeqs || "?"}`);
 
-  const badge = byId("containerBadge");
-  badge.textContent = container.status.toUpperCase();
-  badge.className = `badge ${container.running ? "ok" : container.exists ? "bad" : "muted"}`;
-  renderTags(model);
+  if (system.ram_used_gb != null) {
+    safeText("scRam", `${number(system.ram_used_gb)} / ${number(system.ram_total_gb)} GB`);
+  } else {
+    safeText("scRam", "--");
+  }
 
-  safeText("generationTps", number(metrics.generation_tps));
-  safeText("promptTps", number(metrics.prompt_tps));
-  safeText("throughputSource", metrics.throughput_source === "vllm_engine_log"
-    ? "vLLM 引擎最近 10 秒平均"
-    : "Prometheus 累计计数差值");
-  safeText("throughputSource", throughputText(metrics));
-  safeText("requestQueue", `${metrics.running_requests} / ${metrics.waiting_requests}`);
-  safeText("requestsTotal", `累计 ${number(metrics.requests_total, 0)}`);
-  safeText("kvUsage", number(metrics.kv_cache_usage));
-  byId("kvBar").style.width = `${Math.min(Number(metrics.kv_cache_usage || 0), 100)}%`;
-  safeText("lastActivity", data.last_activity_at ? `最近活动 ${new Date(data.last_activity_at).toLocaleTimeString("zh-CN")}` : "暂无活动");
+  const promptTotal = metrics.prompt_tokens_total || 0;
+  const cachedTotal = metrics.prompt_tokens_cached_total || 0;
+  const reuseRate = promptTotal > 0 ? Math.round(cachedTotal / promptTotal * 100) : 0;
+  safeText("scLastReq", `${formatTokens(cachedTotal)} of ${formatTokens(promptTotal)} prompt tokens reused`);
 
-  safeText("promptTotal", number(metrics.prompt_tokens_total, 0));
-  safeText("generationTotal", number(metrics.generation_tokens_total, 0));
-  safeText("successTotal", number(metrics.requests_stop_total, 0));
-  safeText("lengthTotal", number(metrics.requests_length_total, 0));
-  safeText("abortTotal", number(metrics.requests_abort_total, 0));
-  safeText("errorTotal", number(metrics.request_errors_total, 0));
-  safeText("preemptionsTotal", number(metrics.preemptions_total, 0));
-  safeText("prefixHitRate", `${number(metrics.prefix_cache_hit_rate)}%`);
-  safeText("cpuCores", `${number(container.cpu_cores, 2)} 核`);
-  safeText("cpuHostPercent", `${number(container.cpu_host_percent, 2)}%`);
-  safeText("cpuCapacityPercent", `${number(container.cpu_capacity_percent, 2)}%`);
-  safeText("cpuPercent", `${number(container.cpu_percent)}%`);
-  safeText("cpuCapacity", `${number(container.cpu_capacity_cores, 2)} / ${number(container.host_logical_cpus, 0)} 核`);
-  safeText("memoryUsage", container.memory_usage);
-  safeText("memoryPercent", `${number(container.memory_percent)}%`);
-  safeText("netIo", container.net_io);
-  safeText("blockIo", container.block_io);
-  safeText("pids", number(container.pids, 0));
-  safeText("recentTtft", latency(metrics.recent_ttft_ms));
-  safeText("recentTpot", latency(metrics.recent_tpot_ms));
-  safeText("recentE2e", latency(metrics.recent_e2e_ms));
-  safeText("recentQueue", latency(metrics.recent_queue_ms));
-  safeText("recentLatencyAt", metrics.recent_latency_at
-    ? `样本时间 ${new Date(metrics.recent_latency_at).toLocaleTimeString("zh-CN")}`
-    : "等待新样本");
+  safeText("scReused", `${number(cachedTotal, 0)} tokens (${reuseRate}% of all prompt tokens)`);
 
-  renderGpus(data.gpus || []);
-  drawCharts(data.history || []);
-  renderStrata(data.strata);
-  renderPower(data.power);
-
-  const errorPanel = byId("errorPanel");
-  const errors = data.collector_errors || [];
-  errorPanel.classList.toggle("hidden", errors.length === 0);
-  errorPanel.textContent = errors.join(" · ");
+  // Estimate parked/restored from preemptions
+  const preemptions = metrics.preemptions_total || 0;
+  safeText("scParked", `${number(preemptions, 0)} evictions`);
+  safeText("scLastSwitch", "--");
 }
 
+// === Ring Chart (KV Cache) ===
+function drawKvRing(canvasId, percent) {
+  const canvas = byId(canvasId);
+  if (!canvas) return;
+  const ratio = window.devicePixelRatio || 1;
+  const size = 160;
+  canvas.width = size * ratio;
+  canvas.height = size * ratio;
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, size, size);
+
+  const cx = size / 2;
+  const cy = size / 2;
+  const radius = 60;
+  const lineWidth = 10;
+  const startAngle = -Math.PI / 2;
+  const endAngle = startAngle + (Math.PI * 2 * Math.min(percent, 100) / 100);
+
+  // Background ring
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.strokeStyle = "rgba(130,175,202,.12)";
+  ctx.lineWidth = lineWidth;
+  ctx.stroke();
+
+  // Foreground ring
+  if (percent > 0) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, startAngle, endAngle);
+    ctx.strokeStyle = percent > 80 ? "#ff6577" : percent > 60 ? "#f5b942" : "#24d5e8";
+    ctx.lineWidth = lineWidth;
+    ctx.lineCap = "round";
+    ctx.stroke();
+  }
+}
+
+// === Sparkline ===
+function drawSparkline(canvasId, values, color) {
+  const canvas = byId(canvasId);
+  if (!canvas || !values.length) return;
+  const ratio = window.devicePixelRatio || 1;
+  const width = canvas.clientWidth || 200;
+  const height = canvas.clientHeight || 36;
+  if (width <= 0 || height <= 0) return;
+  canvas.width = width * ratio;
+  canvas.height = height * ratio;
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+
+  const max = Math.max(...values, 1);
+  const step = values.length > 1 ? width / (values.length - 1) : width;
+
+  // Fill gradient
+  ctx.beginPath();
+  ctx.moveTo(0, height);
+  values.forEach((v, i) => {
+    const x = i * step;
+    const y = height - (Number(v || 0) / max) * (height - 4);
+    ctx.lineTo(x, y);
+  });
+  ctx.lineTo((values.length - 1) * step, height);
+  ctx.closePath();
+  const grad = ctx.createLinearGradient(0, 0, 0, height);
+  grad.addColorStop(0, hexToRgba(color, 0.3));
+  grad.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  // Line
+  ctx.beginPath();
+  values.forEach((v, i) => {
+    const x = i * step;
+    const y = height - (Number(v || 0) / max) * (height - 4);
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  });
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+}
+
+// === Line Charts (existing, preserved) ===
 function setupCanvas(canvas) {
   const ratio = window.devicePixelRatio || 1;
   const width = canvas.clientWidth;
@@ -255,6 +489,108 @@ function drawCharts(history) {
   ], 100);
 }
 
+// === Power ===
+function renderPower(power) {
+  const section = byId("powerSection");
+  if (!power || !power.available) {
+    section.classList.add("hidden");
+    return;
+  }
+  section.classList.remove("hidden");
+
+  const status = byId("powerStatus");
+  if (power.online) {
+    status.textContent = "通信正常";
+    status.className = "badge ok";
+  } else {
+    status.textContent = "离线";
+    status.className = "badge bad";
+  }
+
+  safeText("powerVoltage", power.voltage_v != null ? number(power.voltage_v, 2) : "--");
+  safeText("powerCurrent", power.current_a != null ? number(power.current_a, 3) : "--");
+  safeText("powerActiveW", power.active_power_w != null ? number(power.active_power_w, 2) : "--");
+  safeText("powerTotalKwh", power.total_energy_kwh != null ? number(power.total_energy_kwh, 3) : "--");
+  safeText("powerFactor", power.power_factor != null ? number(power.power_factor, 3) : "--");
+  safeText("powerFreq", power.frequency_hz != null ? number(power.frequency_hz, 2) : "--");
+  safeText("powerTemp", power.temperature_c != null ? number(power.temperature_c, 1) : "--");
+  safeText("powerCo2", power.co2_kg != null ? number(power.co2_kg, 2) : "--");
+}
+
+// === Main render ===
+function renderState(data) {
+  dashboardState = data;
+  const container = data.container;
+  const service = data.service;
+  const model = data.model;
+  const metrics = data.metrics;
+  const healthy = service.healthy;
+
+  // Top status
+  byId("liveDot").className = `status-dot ${healthy ? "ok" : "bad"}`;
+  safeText("serviceStatus", healthy ? "推理服务正常" : container.running ? "推理 API 异常" : "目标容器未运行");
+  safeText("updatedAt", data.updated_at ? `更新 ${new Date(data.updated_at).toLocaleString("zh-CN")}` : "等待首次采集");
+
+  // Row 1: Status bar
+  renderStatusBar(data);
+
+  // Row 2: Core metrics
+  renderCoreMetrics(data);
+
+  // Row 3: Hardware info
+  renderHardwareInfo(data);
+
+  // Row 4: Context + Requests
+  renderContextPanel(data);
+  renderRecentRequests(data);
+
+  // Row 5: Session cache
+  renderSessionCache(data);
+
+  // Preserve existing sections
+  safeText("promptTotal", number(metrics.prompt_tokens_total, 0));
+  safeText("generationTotal", number(metrics.generation_tokens_total, 0));
+  safeText("successTotal", number(metrics.requests_stop_total, 0));
+  safeText("lengthTotal", number(metrics.requests_length_total, 0));
+  safeText("abortTotal", number(metrics.requests_abort_total, 0));
+  safeText("errorTotal", number(metrics.request_errors_total, 0));
+  safeText("preemptionsTotal", number(metrics.preemptions_total, 0));
+  safeText("prefixHitRate", `${number(metrics.prefix_cache_hit_rate)}%`);
+
+  safeText("cpuCores", `${number(container.cpu_cores, 2)} 核`);
+  safeText("cpuHostPercent", `${number(container.cpu_host_percent, 2)}%`);
+  safeText("cpuCapacityPercent", `${number(container.cpu_capacity_percent, 2)}%`);
+  safeText("cpuPercent", `${number(container.cpu_percent)}%`);
+  safeText("cpuCapacity", `${number(container.cpu_capacity_cores, 2)} / ${number(container.host_logical_cpus, 0)} 核`);
+  safeText("memoryUsage", container.memory_usage);
+  safeText("memoryPercent", `${number(container.memory_percent)}%`);
+  safeText("netIo", container.net_io);
+  safeText("blockIo", container.block_io);
+  safeText("pids", number(container.pids, 0));
+  safeText("containerId", container.id);
+
+  safeText("recentTtft", latency(metrics.recent_ttft_ms));
+  safeText("recentTpot", latency(metrics.recent_tpot_ms));
+  safeText("recentE2e", latency(metrics.recent_e2e_ms));
+  safeText("recentQueue", latency(metrics.recent_queue_ms));
+  safeText("recentLatencyAt", metrics.recent_latency_at
+    ? `样本时间 ${new Date(metrics.recent_latency_at).toLocaleTimeString("zh-CN")}`
+    : "等待新样本");
+
+  // Charts
+  drawCharts(data.history || []);
+
+  // Power
+  renderPower(data.power);
+
+  // Errors
+  const errorPanel = byId("errorPanel");
+  const errors = data.collector_errors || [];
+  errorPanel.classList.toggle("hidden", errors.length === 0);
+  errorPanel.textContent = errors.join(" · ");
+}
+
+// === Fetch ===
 async function fetchState() {
   try {
     const response = await fetch("/api/state", { cache: "no-store" });
@@ -285,117 +621,13 @@ byId("autoLogButton").addEventListener("click", () => {
   autoLogs = !autoLogs;
   safeText("autoLogButton", `自动刷新：${autoLogs ? "开" : "关"}`);
 });
-window.addEventListener("resize", () => dashboardState && drawCharts(dashboardState.history || []));
-
-// --- Strata-style enhanced monitoring (direct collection) ---
-
-function renderStrata(strata) {
-  const section = byId("strataSection");
-  if (!strata || !strata.available) {
-    section.classList.add("hidden");
-    return;
+window.addEventListener("resize", () => {
+  if (dashboardState) {
+    drawCharts(dashboardState.history || []);
+    renderCoreMetrics(dashboardState);
+    renderContextPanel(dashboardState);
   }
-  section.classList.remove("hidden");
-
-  // Summary line
-  const gpus = strata.gpus_extended || [];
-  const system = strata.system || {};
-  const temps = strata.temperatures || {};
-  
-  let summary = `GPU ${gpus.length} 张`;
-  if (system.ram_used_gb) {
-    summary += ` · RAM ${number(system.ram_used_gb)}/${number(system.ram_total_gb)} GB`;
-  }
-  if (strata.energy_wh) {
-    summary += ` · 能耗 ${number(strata.energy_wh)} Wh`;
-  }
-  safeText("strataSummary", summary);
-
-  // Render GPU cards with extended metrics
-  renderStrataGpus(gpus);
-  
-  // Render system stats
-  renderStrataSystem(system, temps, strata);
-}
-
-function renderStrataGpus(gpus) {
-  const grid = byId("strataGpuGrid");
-  if (!gpus.length) {
-    grid.innerHTML = '<article class="gpu-card"><span class="subtle">暂无 GPU 扩展数据</span></article>';
-    return;
-  }
-  grid.innerHTML = gpus.map((gpu) => {
-    const extras = [
-      gpu.pcie_gen != null && `<div><span>PCIe</span><strong>Gen${gpu.pcie_gen} x${gpu.pcie_width || "?"}</strong></div>`,
-      gpu.fan_pct != null && `<div><span>风扇</span><strong>${number(gpu.fan_pct)}%</strong></div>`,
-      gpu.clock_mhz != null && `<div><span>时钟</span><strong>${number(gpu.clock_mhz)} MHz</strong></div>`,
-      gpu.temperature != null && `<div><span>温度</span><strong>${number(gpu.temperature)} °C</strong></div>`,
-      gpu.power != null && `<div><span>功耗</span><strong>${number(gpu.power)} W</strong></div>`,
-    ].filter(Boolean).join("");
-
-    return `<article class="gpu-card">
-      <div class="gpu-head">
-        <strong>GPU ${escapeHtml(String(gpu.index ?? "?"))}</strong>
-        <span class="gpu-index">${escapeHtml(gpu.name || "")}</span>
-      </div>
-      <div class="gpu-stats">${extras}</div>
-    </article>`;
-  }).join("");
-}
-
-function renderStrataSystem(system, temps, strata) {
-  const container = byId("strataSystemStats");
-  const items = [
-    ["CPU 负载", system.cpu_load != null ? `${number(system.cpu_load)}%` : "-"],
-    ["RAM", system.ram_used_gb != null ? `${number(system.ram_used_gb)} / ${number(system.ram_total_gb)} GB` : "-"],
-    ["CPU 温度", temps.cpu_temp_c != null ? `${number(temps.cpu_temp_c)} °C` : "-"],
-    ["SSD 温度", temps.ssd_temp_c != null ? `${number(temps.ssd_temp_c)} °C` : "-"],
-  ];
-  
-  // Add disk rates if available
-  if (strata.disk_rates) {
-    if (strata.disk_rates.read_mbs != null) {
-      items.push(["磁盘读取", `${number(strata.disk_rates.read_mbs)} MB/s`]);
-    }
-    if (strata.disk_rates.write_mbs != null) {
-      items.push(["磁盘写入", `${number(strata.disk_rates.write_mbs)} MB/s`]);
-    }
-  }
-  
-  container.innerHTML = items.map(([label, value]) =>
-    `<div><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`
-  ).join("");
-
-  // Update energy display
-  safeText("strataEnergy", strata.energy_wh ? `能耗 ${number(strata.energy_wh)} Wh` : "能耗 --");
-}
-
-function renderPower(power) {
-  const section = byId("powerSection");
-  if (!power || !power.available) {
-    section.classList.add("hidden");
-    return;
-  }
-  section.classList.remove("hidden");
-
-  const status = byId("powerStatus");
-  if (power.online) {
-    status.textContent = "通信正常";
-    status.className = "badge ok";
-  } else {
-    status.textContent = "离线";
-    status.className = "badge bad";
-  }
-
-  safeText("powerVoltage", power.voltage_v != null ? number(power.voltage_v, 2) : "--");
-  safeText("powerCurrent", power.current_a != null ? number(power.current_a, 3) : "--");
-  safeText("powerActiveW", power.active_power_w != null ? number(power.active_power_w, 2) : "--");
-  safeText("powerTotalKwh", power.total_energy_kwh != null ? number(power.total_energy_kwh, 3) : "--");
-  safeText("powerFactor", power.power_factor != null ? number(power.power_factor, 3) : "--");
-  safeText("powerFreq", power.frequency_hz != null ? number(power.frequency_hz, 2) : "--");
-  safeText("powerTemp", power.temperature_c != null ? number(power.temperature_c, 1) : "--");
-  safeText("powerCo2", power.co2_kg != null ? number(power.co2_kg, 2) : "--");
-}
+});
 
 fetchState();
 fetchLogs();

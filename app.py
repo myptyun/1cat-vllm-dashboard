@@ -32,6 +32,7 @@ AUTO_DISCOVER_CONTAINER = os.getenv("AUTO_DISCOVER_CONTAINER", "1").lower() not 
 }
 CONTAINER = TARGET_CONTAINER_CONFIG if TARGET_CONTAINER_CONFIG.lower() != "auto" else ""
 VLLM_URL = ""
+VLLM_API_KEY = os.getenv("VLLM_API_KEY", "").strip()
 LOG_LINES = min(max(int(os.getenv("LOG_LINES", "200")), 20), 2000)
 HISTORY_LIMIT = min(max(int(os.getenv("HISTORY_LIMIT", "240")), 20), 2000)
 HEALTH_INTERVAL = max(float(os.getenv("HEALTH_INTERVAL", "15")), POLL_INTERVAL)
@@ -139,11 +140,19 @@ def initial_state() -> dict[str, Any]:
             "request_errors_total": 0,
             "preemptions_total": 0,
             "prefix_cache_hit_rate": 0,
+            "prompt_tokens_cached_total": 0,
+            "prompt_tokens_local_compute": 0,
+            "prompt_tokens_local_cache_hit": 0,
             "recent_ttft_ms": None,
             "recent_tpot_ms": None,
             "recent_e2e_ms": None,
             "recent_queue_ms": None,
+            "recent_prefill_ms": None,
+            "recent_decode_ms": None,
+            "recent_inference_ms": None,
+            "max_model_len": 0,
             "recent_latency_at": None,
+            "recent_engine_stats": [],
         },
         "history": [],
         "last_activity_at": None,
@@ -330,9 +339,12 @@ def refresh_target() -> str | None:
 
 def fetch(path: str, timeout: float = 4) -> tuple[int, bytes, float]:
     started = time.perf_counter()
+    headers = {"User-Agent": "1cat-vllm-dashboard/1.0"}
+    if VLLM_API_KEY:
+        headers["Authorization"] = f"Bearer {VLLM_API_KEY}"
     request = urllib.request.Request(
         f"{VLLM_URL}{path}",
-        headers={"User-Agent": "1cat-vllm-dashboard/1.0"},
+        headers=headers,
     )
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -962,6 +974,60 @@ def collect_live_throughput() -> dict[str, float] | None:
     }
 
 
+def collect_recent_requests() -> list[dict[str, Any]]:
+    """Parse recent engine log lines to build a throughput history table.
+
+    Each engine log line contains a 10-second window average for:
+      prompt_tps, generation_tps, running, waiting, kv_cache_pct, prefix_cache_hit_rate.
+    We present these as a rolling timeline so the user can see real activity.
+    """
+    if not CONTAINER:
+        return []
+    result = docker("logs", "--since", "5m", "--tail", "500", CONTAINER, timeout=10)
+    raw = f"{result.stdout}\n{result.stderr}"
+    clean = ANSI_RE.sub("", raw)
+
+    # Extract engine stats lines
+    engine_pattern = re.compile(
+        r'(\d{2}:\d{2}:\d{2}).*?'
+        r'Avg prompt throughput:\s*([\d.]+)\s*tokens/s,\s*'
+        r'Avg generation throughput:\s*([\d.]+)\s*tokens/s,\s*'
+        r'Running:\s*(\d+)\s*reqs,\s*'
+        r'Waiting:\s*(\d+)\s*reqs,\s*'
+        r'GPU KV cache usage:\s*([\d.]+)%'
+    )
+
+    matches = engine_pattern.findall(clean)
+    recent = []
+    for match in matches[-30:]:
+        try:
+            time_str = match[0]
+            recent.append({
+                "time": time_str,
+                "prompt_tps": float(match[1]),
+                "generation_tps": float(match[2]),
+                "running": int(match[3]),
+                "waiting": int(match[4]),
+                "kv_cache_pct": float(match[5]),
+            })
+        except (ValueError, IndexError):
+            continue
+
+    # Also extract request completion events from APIServer logs
+    request_pattern = re.compile(
+        r'(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}).*?'
+        r'POST /v1/chat/completions HTTP/1\.1.*?(\d{3})'
+    )
+    request_matches = request_pattern.findall(clean)
+    request_count = len(request_matches)
+
+    # Attach request count to the last entry as metadata
+    if recent:
+        recent[-1]["request_count"] = request_count
+
+    return recent
+
+
 def collect_service(args: list[str]) -> tuple[dict[str, Any], dict[str, Any], str]:
     global last_health_check, last_model_check, service_cache, models_payload_cache
 
@@ -1049,6 +1115,15 @@ def calculate_metrics(
         "e2e_count": metric_sum(samples, "vllm:e2e_request_latency_seconds_count"),
         "queue_sum": metric_sum(samples, "vllm:request_queue_time_seconds_sum"),
         "queue_count": metric_sum(samples, "vllm:request_queue_time_seconds_count"),
+        "prompt_tokens_cached_total": metric_sum(samples, "vllm:prompt_tokens_cached_total"),
+        "prompt_tokens_local_compute": metric_sum(samples, "vllm:prompt_tokens_by_source_total", {"source": "local_compute"}),
+        "prompt_tokens_local_cache_hit": metric_sum(samples, "vllm:prompt_tokens_by_source_total", {"source": "local_cache_hit"}),
+        "prefill_time_sum": metric_sum(samples, "vllm:request_prefill_time_seconds_sum"),
+        "prefill_time_count": metric_sum(samples, "vllm:request_prefill_time_seconds_count"),
+        "decode_time_sum": metric_sum(samples, "vllm:request_decode_time_seconds_sum"),
+        "decode_time_count": metric_sum(samples, "vllm:request_decode_time_seconds_count"),
+        "inference_time_sum": metric_sum(samples, "vllm:request_inference_time_seconds_sum"),
+        "inference_time_count": metric_sum(samples, "vllm:request_inference_time_seconds_count"),
     }
     elapsed = now - previous_counter_time if previous_counter_time else 0
 
@@ -1098,6 +1173,19 @@ def calculate_metrics(
 
     prefix_queries = metric_sum(samples, "vllm:prefix_cache_queries_total")
     prefix_hits = metric_sum(samples, "vllm:prefix_cache_hits_total")
+
+    # Extract max_model_len from cache_config_info labels if available
+    max_model_len = 0
+    for metric_name, metric_labels, value in samples:
+        if metric_name == "vllm:cache_config_info":
+            raw_len = metric_labels.get("max_model_len")
+            if raw_len:
+                try:
+                    max_model_len = int(float(raw_len))
+                except (ValueError, TypeError):
+                    pass
+            break
+
     kv_cache_usage = round(metric_first(samples, "vllm:kv_cache_usage_perc") * 100, 2)
     kv_cache_growth_per_min = round(
         gauge_growth_per_min("kv_cache_usage", kv_cache_usage), 2
@@ -1119,6 +1207,9 @@ def calculate_metrics(
         "recent_e2e_ms": recent_average_ms("e2e_sum", "e2e_count"),
         "recent_queue_ms": recent_average_ms("queue_sum", "queue_count"),
     }
+    fresh_prefill_ms = recent_average_ms("prefill_time_sum", "prefill_time_count")
+    fresh_decode_ms = recent_average_ms("decode_time_sum", "decode_time_count")
+    fresh_inference_ms = recent_average_ms("inference_time_sum", "inference_time_count")
     if any(value is not None for value in fresh_latency.values()):
         for key, value in fresh_latency.items():
             if value is not None:
@@ -1149,6 +1240,13 @@ def calculate_metrics(
         "requests_other_total": int(sum(request_by_reason.values()) - request_stop - request_length - request_abort - request_error),
         "preemptions_total": int(metric_sum(samples, "vllm:num_preemptions_total")),
         "prefix_cache_hit_rate": round((prefix_hits / prefix_queries * 100) if prefix_queries else 0, 2),
+        "prompt_tokens_cached_total": int(counters["prompt_tokens_cached_total"]),
+        "prompt_tokens_local_compute": int(counters["prompt_tokens_local_compute"]),
+        "prompt_tokens_local_cache_hit": int(counters["prompt_tokens_local_cache_hit"]),
+        "recent_prefill_ms": fresh_prefill_ms,
+        "recent_decode_ms": fresh_decode_ms,
+        "recent_inference_ms": fresh_inference_ms,
+        "max_model_len": max_model_len,
         **latency_sample_cache,
     }
 
@@ -1264,11 +1362,20 @@ def collect_once() -> None:
             metrics, history_entry = calculate_metrics(
                 metrics_text, time.monotonic(), live_throughput
             )
+            # Sync max_model_len from model info if not found in Prometheus metrics
+            if not metrics.get("max_model_len") and model.get("max_model_len"):
+                metrics["max_model_len"] = model["max_model_len"]
+            try:
+                metrics["recent_engine_stats"] = collect_recent_requests()
+            except Exception:
+                metrics["recent_engine_stats"] = []
         except Exception as exc:
             metrics = initial_state()["metrics"]
             errors.append(f"指标解析: {exc}")
     else:
         metrics = initial_state()["metrics"]
+        if model.get("max_model_len"):
+            metrics["max_model_len"] = model["max_model_len"]
 
     with state_lock:
         state["updated_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
