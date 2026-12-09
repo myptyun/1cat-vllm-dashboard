@@ -189,19 +189,17 @@ function renderCoreMetrics(data) {
   sparkHistory.push({ gen: genTps, prompt: promptTps });
   if (sparkHistory.length > 60) sparkHistory.shift();
 
-  // Track min/max
+  // Track min/max (display like Strata: "min X · max Y")
   if (genTps > 0) { if (genTps < sparkMinDecode) sparkMinDecode = genTps; if (genTps > sparkMaxDecode) sparkMaxDecode = genTps; }
   if (promptTps > 0) { if (promptTps < sparkMinPrefill) sparkMinPrefill = promptTps; if (promptTps > sparkMaxPrefill) sparkMaxPrefill = promptTps; }
 
-  const decodeMin = sparkMinDecode === Infinity ? 0 : sparkMinDecode;
-  const decodeMax = sparkMaxDecode;
-  const prefillMin = sparkMinPrefill === Infinity ? 0 : sparkMinPrefill;
-  const prefillMax = sparkMaxPrefill;
-
-  safeText("ccDecodeMin", number(decodeMin));
-  safeText("ccDecodeMax", number(decodeMax));
-  safeText("ccPrefillMin", number(prefillMin));
-  safeText("ccPrefillMax", number(prefillMax));
+  // Update min/max text (static position, won't change card size)
+  const dMin = sparkMinDecode === Infinity ? "--" : number(sparkMinDecode);
+  const dMax = sparkMaxDecode > 0 ? number(sparkMaxDecode) : "--";
+  const pMin = sparkMinPrefill === Infinity ? "--" : number(sparkMinPrefill);
+  const pMax = sparkMaxPrefill > 0 ? number(sparkMaxPrefill) : "--";
+  safeText("speedDecodeRange", `min ${dMin} · max ${dMax}`);
+  safeText("speedPrefillRange", `min ${pMin} · max ${pMax}`);
 
   drawSparkline("sparkSpeedDecode", sparkHistory.map((h) => h.gen), "#24d5e8");
   drawSparkline("sparkSpeedPrefill", sparkHistory.map((h) => h.prompt), "#a78bfa");
