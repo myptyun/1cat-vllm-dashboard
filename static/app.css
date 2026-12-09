@@ -92,23 +92,6 @@ main { padding: 12px 0 50px; }
 .control-status { margin: 8px 0 0; }
 .control-status strong { display: block; font-size: 20px; line-height: 1.2; }
 .control-status span { color: var(--muted); font-size: 11px; }
-.button-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 10px; }
-.button {
-  border: 1px solid transparent;
-  color: white;
-  border-radius: 8px;
-  padding: 7px 8px;
-  font-weight: 700;
-  cursor: pointer;
-  transition: transform .15s, filter .15s;
-}
-.button:hover { transform: translateY(-1px); filter: brightness(1.12); }
-.button:disabled { opacity: .45; cursor: wait; transform: none; }
-.button.start { background: #16885f; }
-.button.stop { background: #b13d4b; }
-.button.restart { background: #236ea6; }
-.action-message { min-height: 0; margin: 0; color: var(--muted); font-size: 10px; }
-
 .metric-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin: 10px 0 16px; }
 .metric-card { padding: 11px 13px; }
 .metric-card > span { color: var(--muted); font-size: 12px; letter-spacing: .08em; text-transform: uppercase; }

@@ -279,30 +279,6 @@ async function fetchLogs() {
   }
 }
 
-async function performAction(action) {
-  const labels = { start: "启动", stop: "停止", restart: "重启" };
-  if (!window.confirm(`确认${labels[action]}容器 ${dashboardState?.target?.container || ""}？`)) return;
-  document.querySelectorAll(".button").forEach((button) => { button.disabled = true; });
-  safeText("actionMessage", `正在${labels[action]}...`);
-  try {
-    const response = await fetch("/api/action", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action }),
-    });
-    const data = await response.json();
-    safeText("actionMessage", data.message);
-    await fetchState();
-  } catch (error) {
-    safeText("actionMessage", `操作失败: ${error.message}`);
-  } finally {
-    document.querySelectorAll(".button").forEach((button) => { button.disabled = false; });
-  }
-}
-
-document.querySelectorAll(".button").forEach((button) => {
-  button.addEventListener("click", () => performAction(button.dataset.action));
-});
 byId("refreshLogButton").addEventListener("click", fetchLogs);
 byId("autoLogButton").addEventListener("click", () => {
   autoLogs = !autoLogs;

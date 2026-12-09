@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import base64
 import copy
 import json
 import os
@@ -33,8 +32,6 @@ AUTO_DISCOVER_CONTAINER = os.getenv("AUTO_DISCOVER_CONTAINER", "1").lower() not 
 }
 CONTAINER = TARGET_CONTAINER_CONFIG if TARGET_CONTAINER_CONFIG.lower() != "auto" else ""
 VLLM_URL = ""
-USERNAME = os.getenv("DASHBOARD_USER", "admin")
-PASSWORD = os.getenv("DASHBOARD_PASSWORD", "")
 LOG_LINES = min(max(int(os.getenv("LOG_LINES", "200")), 20), 2000)
 HISTORY_LIMIT = min(max(int(os.getenv("HISTORY_LIMIT", "240")), 20), 2000)
 HEALTH_INTERVAL = max(float(os.getenv("HEALTH_INTERVAL", "15")), POLL_INTERVAL)
@@ -164,7 +161,6 @@ def initial_state() -> dict[str, Any]:
 
 state = initial_state()
 state_lock = threading.Lock()
-action_lock = threading.Lock()
 stop_event = threading.Event()
 previous_counters: dict[str, float] = {}
 previous_counter_time: float | None = None
@@ -1242,59 +1238,8 @@ def get_logs() -> dict[str, Any]:
     }
 
 
-def perform_action(action: str) -> tuple[bool, str]:
-    target_error = refresh_target()
-    if target_error or not CONTAINER:
-        return False, target_error or "目标容器未配置或未自动发现"
-    commands = {
-        "start": ["start", CONTAINER],
-        "stop": ["stop", "--time", "20", CONTAINER],
-        "restart": ["restart", "--time", "20", CONTAINER],
-    }
-    args = commands.get(action)
-    if not args:
-        return False, f"不支持的操作: {action}"
-    with action_lock:
-        result = docker(*args, timeout=90)
-    message = (result.stdout or result.stderr).strip()
-    if result.returncode == 0:
-        threading.Thread(target=delayed_collect, daemon=True).start()
-        return True, message or f"{action} 已执行"
-    return False, message or f"{action} 执行失败"
-
-
-def delayed_collect() -> None:
-    time.sleep(1)
-    try:
-        collect_once()
-    except Exception:
-        pass
-
-
 class Handler(BaseHTTPRequestHandler):
     server_version = "1CATDashboard/1.0"
-
-    def is_authorized(self) -> bool:
-        if not PASSWORD:
-            return True
-        header = self.headers.get("Authorization", "")
-        if not header.startswith("Basic "):
-            return False
-        try:
-            decoded = base64.b64decode(header[6:]).decode("utf-8")
-        except (ValueError, UnicodeDecodeError):
-            return False
-        supplied_user, separator, supplied_password = decoded.partition(":")
-        return bool(separator) and supplied_user == USERNAME and supplied_password == PASSWORD
-
-    def require_auth(self) -> bool:
-        if self.is_authorized():
-            return False
-        self.send_response(401)
-        self.send_header("WWW-Authenticate", 'Basic realm="1CAT vLLM Dashboard"')
-        self.send_header("Content-Length", "0")
-        self.end_headers()
-        return True
 
     def do_GET(self) -> None:
         path = self.path.split("?", 1)[0]
@@ -1303,8 +1248,6 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path in {"/favicon.svg", "/favicon.ico"}:
             self.send_file(BASE_DIR / "static" / "favicon.svg", "image/svg+xml")
-            return
-        if self.require_auth():
             return
         if path == "/":
             self.send_file(BASE_DIR / "static" / "index.html", "text/html; charset=utf-8")
@@ -1322,20 +1265,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404)
 
     def do_POST(self) -> None:
-        if self.require_auth():
-            return
-        if self.path.split("?", 1)[0] != "/api/action":
-            self.send_error(404)
-            return
-        try:
-            length = min(int(self.headers.get("Content-Length", "0")), 4096)
-            body = json.loads(self.rfile.read(length).decode("utf-8"))
-            action = body.get("action", "")
-        except (ValueError, json.JSONDecodeError, UnicodeDecodeError):
-            self.send_json({"ok": False, "message": "请求格式无效"}, status=400)
-            return
-        ok, message = perform_action(action)
-        self.send_json({"ok": ok, "message": message}, status=200 if ok else 500)
+        self.send_error(405)
 
     def send_file(self, path: Path, content_type: str) -> None:
         try:
@@ -1367,8 +1297,6 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
-    if not PASSWORD:
-        print("警告: DASHBOARD_PASSWORD 未设置，面板当前无登录保护。", flush=True)
     target_error = refresh_target()
     collector = threading.Thread(target=poll_loop, name="collector", daemon=True)
     collector.start()
