@@ -165,6 +165,7 @@ function renderState(data) {
   renderGpus(data.gpus || []);
   drawCharts(data.history || []);
   renderStrata(data.strata);
+  renderPower(data.power);
 
   const errorPanel = byId("errorPanel");
   const errors = data.collector_errors || [];
@@ -315,11 +316,6 @@ function renderStrata(strata) {
   
   // Render system stats
   renderStrataSystem(system, temps, strata);
-  
-  // Hide phase indicator and context panels (not applicable for direct collection)
-  byId("strataPhase").parentElement.style.display = "none";
-  document.querySelector("#strataSection .detail-grid").style.display = "none";
-  document.querySelector("#strataSection .chart-grid").style.display = "none";
 }
 
 function renderStrataGpus(gpus) {
@@ -372,6 +368,33 @@ function renderStrataSystem(system, temps, strata) {
 
   // Update energy display
   safeText("strataEnergy", strata.energy_wh ? `能耗 ${number(strata.energy_wh)} Wh` : "能耗 --");
+}
+
+function renderPower(power) {
+  const section = byId("powerSection");
+  if (!power || !power.available) {
+    section.classList.add("hidden");
+    return;
+  }
+  section.classList.remove("hidden");
+
+  const status = byId("powerStatus");
+  if (power.online) {
+    status.textContent = "通信正常";
+    status.className = "badge ok";
+  } else {
+    status.textContent = "离线";
+    status.className = "badge bad";
+  }
+
+  safeText("powerVoltage", power.voltage_v != null ? number(power.voltage_v, 2) : "--");
+  safeText("powerCurrent", power.current_a != null ? number(power.current_a, 3) : "--");
+  safeText("powerActiveW", power.active_power_w != null ? number(power.active_power_w, 2) : "--");
+  safeText("powerTotalKwh", power.total_energy_kwh != null ? number(power.total_energy_kwh, 3) : "--");
+  safeText("powerFactor", power.power_factor != null ? number(power.power_factor, 3) : "--");
+  safeText("powerFreq", power.frequency_hz != null ? number(power.frequency_hz, 2) : "--");
+  safeText("powerTemp", power.temperature_c != null ? number(power.temperature_c, 1) : "--");
+  safeText("powerCo2", power.co2_kg != null ? number(power.co2_kg, 2) : "--");
 }
 
 fetchState();

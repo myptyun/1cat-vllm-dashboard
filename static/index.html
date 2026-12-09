@@ -106,11 +106,6 @@
         <span id="strataSummary" class="subtle">等待数据</span>
       </div>
 
-      <div class="strata-phase-bar">
-        <span id="strataPhase" class="phase-badge">--</span>
-        <span id="strataPhaseLabel" class="subtle"></span>
-      </div>
-
       <div id="strataGpuGrid" class="gpu-grid"></div>
 
       <div class="detail-grid">
@@ -118,22 +113,46 @@
           <div class="panel-title"><span>系统资源 (Strata)</span><span id="strataEnergy">能耗 --</span></div>
           <div class="stat-list" id="strataSystemStats"></div>
         </article>
-        <article class="panel">
-          <div class="panel-title"><span>上下文与缓存</span><span>Strata</span></div>
-          <div class="stat-list" id="strataContextStats"></div>
-        </article>
       </div>
+    </section>
 
-      <div class="chart-grid">
-        <article class="panel chart-panel">
-          <div class="panel-title"><span>Strata 吞吐趋势</span><span id="strataChartMax">--</span></div>
-          <canvas id="strataThroughputChart" height="190"></canvas>
-          <div class="legend"><i class="cyan"></i>输出 tok/s <i class="violet"></i>预填充 tok/s</div>
+    <section id="powerSection" class="hidden">
+      <div class="section-heading">
+        <div><p class="eyebrow">POWER</p><h2>电力监控</h2></div>
+        <span id="powerStatus" class="badge muted">离线</span>
+      </div>
+      <div class="metric-grid power-grid">
+        <article class="metric-card">
+          <span>电压</span>
+          <strong><b id="powerVoltage">--</b><small>V</small></strong>
         </article>
-        <article class="panel chart-panel">
-          <div class="panel-title"><span>GPU 负载与温度</span><span>Strata</span></div>
-          <canvas id="strataLoadChart" height="190"></canvas>
-          <div class="legend"><i class="amber"></i>GPU 负载% <i class="green"></i>温度 °C</div>
+        <article class="metric-card">
+          <span>电流</span>
+          <strong><b id="powerCurrent">--</b><small>A</small></strong>
+        </article>
+        <article class="metric-card">
+          <span>有功功率</span>
+          <strong><b id="powerActiveW">--</b><small>W</small></strong>
+        </article>
+        <article class="metric-card">
+          <span>有功总电量</span>
+          <strong><b id="powerTotalKwh">--</b><small>kWh</small></strong>
+        </article>
+        <article class="metric-card">
+          <span>功率因数</span>
+          <strong><b id="powerFactor">--</b><small>PF</small></strong>
+        </article>
+        <article class="metric-card">
+          <span>频率</span>
+          <strong><b id="powerFreq">--</b><small>Hz</small></strong>
+        </article>
+        <article class="metric-card">
+          <span>温度</span>
+          <strong><b id="powerTemp">--</b><small>°C</small></strong>
+        </article>
+        <article class="metric-card">
+          <span>CO2 排放</span>
+          <strong><b id="powerCo2">--</b><small>kg</small></strong>
         </article>
       </div>
     </section>

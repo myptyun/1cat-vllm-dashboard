@@ -159,6 +159,7 @@ pre {
   .gpu-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .model-meta { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .power-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 760px) {
   .topbar, main { width: min(100% - 22px, 1480px); }
@@ -177,6 +178,12 @@ pre {
 
 /* Strata monitoring section */
 .hidden { display: none !important; }
+
+/* Power monitoring */
+.power-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.power-grid .metric-card { text-align: center; }
+.power-grid .metric-card strong { justify-content: center; }
+
 .strata-phase-bar {
   display: flex;
   align-items: center;

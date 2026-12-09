@@ -19,6 +19,8 @@
       HISTORY_LIMIT: ${HISTORY_LIMIT:-240}
       STRATA_URL: ${STRATA_URL:-}
       STRATA_INTERVAL: ${STRATA_INTERVAL:-5}
+      POWER_URL: ${POWER_URL:-http://10.0.0.110/}
+      POWER_INTERVAL: ${POWER_INTERVAL:-10}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - /usr/bin/nvidia-smi:/usr/bin/nvidia-smi:ro

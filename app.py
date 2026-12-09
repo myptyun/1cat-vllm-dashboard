@@ -38,6 +38,8 @@ HEALTH_INTERVAL = max(float(os.getenv("HEALTH_INTERVAL", "15")), POLL_INTERVAL)
 MODEL_INTERVAL = max(float(os.getenv("MODEL_INTERVAL", "60")), HEALTH_INTERVAL)
 STRATA_URL = os.getenv("STRATA_URL", "").strip().rstrip("/")
 STRATA_INTERVAL = max(float(os.getenv("STRATA_INTERVAL", "5")), POLL_INTERVAL)
+POWER_URL = os.getenv("POWER_URL", "http://10.0.0.110/").strip().rstrip("/")
+POWER_INTERVAL = max(float(os.getenv("POWER_INTERVAL", "10")), POLL_INTERVAL)
 
 ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 METRIC_RE = re.compile(
@@ -155,6 +157,19 @@ def initial_state() -> dict[str, Any]:
             "temperatures": {},  # CPU/SSD temps
             "energy_wh": 0.0,  # Accumulated energy
             "disk_rates": {},  # Disk read/write rates
+        },
+        "power": {
+            "available": False,
+            "error": None,
+            "online": False,
+            "voltage_v": None,
+            "current_a": None,
+            "active_power_w": None,
+            "total_energy_kwh": None,
+            "power_factor": None,
+            "frequency_hz": None,
+            "temperature_c": None,
+            "co2_kg": None,
         },
     }
 
@@ -753,6 +768,80 @@ def collect_temperatures() -> dict[str, Any]:
     return result
 
 
+# --- Power meter data from IM1253B gateway (HTML scraping) ---
+
+POWER_FIELD_MAP = {
+    "电压": "voltage_v",
+    "电流": "current_a",
+    "有功功率": "active_power_w",
+    "有功总电量": "total_energy_kwh",
+    "功率因数": "power_factor",
+    "频率": "frequency_hz",
+    "温度": "temperature_c",
+    "CO2": "co2_kg",
+    "CO2 排放": "co2_kg",
+}
+
+
+def collect_power_data() -> dict[str, Any]:
+    """Scrape power meter data from IM1253B gateway HTML page."""
+    result = {
+        "available": False,
+        "error": None,
+        "online": False,
+        "voltage_v": None,
+        "current_a": None,
+        "active_power_w": None,
+        "total_energy_kwh": None,
+        "power_factor": None,
+        "frequency_hz": None,
+        "temperature_c": None,
+        "co2_kg": None,
+    }
+    if not POWER_URL:
+        return result
+
+    try:
+        request = urllib.request.Request(
+            POWER_URL,
+            headers={"User-Agent": "1cat-vllm-dashboard/1.0"},
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:
+            html = response.read().decode("utf-8", "replace")
+
+        # Check communication status
+        if "通信正常" in html:
+            result["online"] = True
+
+        # Parse card-based layout: each card has title, value, unit divs
+        # Pattern: <div class='title'>电压</div><div class='value'>242.40</div><div class='unit'>V</div>
+        card_pattern = re.compile(
+            r"""<div\s+class=['"]title['"]\s*>(.*?)</div>\s*"""
+            r"""<div\s+class=['"]value['"]\s*>(.*?)</div>\s*"""
+            r"""<div\s+class=['"]unit['"]\s*>(.*?)</div>""",
+            re.DOTALL,
+        )
+        matches = card_pattern.findall(html)
+        for title, value_str, _unit in matches:
+            title = title.strip()
+            value_str = value_str.strip()
+            for key, field in POWER_FIELD_MAP.items():
+                if key in title:
+                    try:
+                        result[field] = float(value_str)
+                    except ValueError:
+                        pass
+                    break
+
+        result["available"] = True
+        if not result["online"] and matches:
+            result["online"] = True  # got data = online
+    except Exception as exc:
+        result["error"] = str(exc)
+
+    return result
+
+
 # Global energy meter (ported from Strata's energy-meter.mjs)
 _energy_meter = {"wh": 0.0, "at": 0.0}
 
@@ -1150,6 +1239,16 @@ def collect_once() -> None:
     except Exception as exc:
         strata_data = {"available": False, "error": f"Strata collection: {exc}"}
 
+    # Power meter data (IM1253B gateway)
+    try:
+        power_data = collect_power_data()
+    except Exception as exc:
+        power_data = {"available": False, "error": f"电力采集: {exc}", "online": False,
+                      "voltage_v": None, "current_a": None, "active_power_w": None,
+                      "total_energy_kwh": None, "power_factor": None,
+                      "frequency_hz": None, "temperature_c": None, "co2_kg": None}
+        errors.append(f"电力采集: {exc}")
+
     # 模型 / 健康 / 指标直接探测 VLLM_URL，不再依赖容器发现结果
     service, model, metrics_text = collect_service(metadata["cmd"])
 
@@ -1182,6 +1281,7 @@ def collect_once() -> None:
         state["collector_errors"] = errors[-8:]
         if strata_data is not None:
             state["strata"] = strata_data
+        state["power"] = power_data
         if history_entry:
             state["history"].append(history_entry)
             state["history"] = state["history"][-HISTORY_LIMIT:]
