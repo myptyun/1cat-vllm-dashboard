@@ -164,6 +164,7 @@ function renderState(data) {
 
   renderGpus(data.gpus || []);
   drawCharts(data.history || []);
+  renderStrata(data.strata);
 
   const errorPanel = byId("errorPanel");
   const errors = data.collector_errors || [];
@@ -308,6 +309,94 @@ byId("autoLogButton").addEventListener("click", () => {
   safeText("autoLogButton", `自动刷新：${autoLogs ? "开" : "关"}`);
 });
 window.addEventListener("resize", () => dashboardState && drawCharts(dashboardState.history || []));
+
+// --- Strata-style enhanced monitoring (direct collection) ---
+
+function renderStrata(strata) {
+  const section = byId("strataSection");
+  if (!strata || !strata.available) {
+    section.classList.add("hidden");
+    return;
+  }
+  section.classList.remove("hidden");
+
+  // Summary line
+  const gpus = strata.gpus_extended || [];
+  const system = strata.system || {};
+  const temps = strata.temperatures || {};
+  
+  let summary = `GPU ${gpus.length} 张`;
+  if (system.ram_used_gb) {
+    summary += ` · RAM ${number(system.ram_used_gb)}/${number(system.ram_total_gb)} GB`;
+  }
+  if (strata.energy_wh) {
+    summary += ` · 能耗 ${number(strata.energy_wh)} Wh`;
+  }
+  safeText("strataSummary", summary);
+
+  // Render GPU cards with extended metrics
+  renderStrataGpus(gpus);
+  
+  // Render system stats
+  renderStrataSystem(system, temps, strata);
+  
+  // Hide phase indicator and context panels (not applicable for direct collection)
+  byId("strataPhase").parentElement.style.display = "none";
+  document.querySelector("#strataSection .detail-grid").style.display = "none";
+  document.querySelector("#strataSection .chart-grid").style.display = "none";
+}
+
+function renderStrataGpus(gpus) {
+  const grid = byId("strataGpuGrid");
+  if (!gpus.length) {
+    grid.innerHTML = '<article class="gpu-card"><span class="subtle">暂无 GPU 扩展数据</span></article>';
+    return;
+  }
+  grid.innerHTML = gpus.map((gpu) => {
+    const extras = [
+      gpu.pcie_gen != null && `<div><span>PCIe</span><strong>Gen${gpu.pcie_gen} x${gpu.pcie_width || "?"}</strong></div>`,
+      gpu.fan_pct != null && `<div><span>风扇</span><strong>${number(gpu.fan_pct)}%</strong></div>`,
+      gpu.clock_mhz != null && `<div><span>时钟</span><strong>${number(gpu.clock_mhz)} MHz</strong></div>`,
+      gpu.temperature != null && `<div><span>温度</span><strong>${number(gpu.temperature)} °C</strong></div>`,
+      gpu.power != null && `<div><span>功耗</span><strong>${number(gpu.power)} W</strong></div>`,
+    ].filter(Boolean).join("");
+
+    return `<article class="gpu-card">
+      <div class="gpu-head">
+        <strong>GPU ${escapeHtml(String(gpu.index ?? "?"))}</strong>
+        <span class="gpu-index">${escapeHtml(gpu.name || "")}</span>
+      </div>
+      <div class="gpu-stats">${extras}</div>
+    </article>`;
+  }).join("");
+}
+
+function renderStrataSystem(system, temps, strata) {
+  const container = byId("strataSystemStats");
+  const items = [
+    ["CPU 负载", system.cpu_load != null ? `${number(system.cpu_load)}%` : "-"],
+    ["RAM", system.ram_used_gb != null ? `${number(system.ram_used_gb)} / ${number(system.ram_total_gb)} GB` : "-"],
+    ["CPU 温度", temps.cpu_temp_c != null ? `${number(temps.cpu_temp_c)} °C` : "-"],
+    ["SSD 温度", temps.ssd_temp_c != null ? `${number(temps.ssd_temp_c)} °C` : "-"],
+  ];
+  
+  // Add disk rates if available
+  if (strata.disk_rates) {
+    if (strata.disk_rates.read_mbs != null) {
+      items.push(["磁盘读取", `${number(strata.disk_rates.read_mbs)} MB/s`]);
+    }
+    if (strata.disk_rates.write_mbs != null) {
+      items.push(["磁盘写入", `${number(strata.disk_rates.write_mbs)} MB/s`]);
+    }
+  }
+  
+  container.innerHTML = items.map(([label, value]) =>
+    `<div><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`
+  ).join("");
+
+  // Update energy display
+  safeText("strataEnergy", strata.energy_wh ? `能耗 ${number(strata.energy_wh)} Wh` : "能耗 --");
+}
 
 fetchState();
 fetchLogs();

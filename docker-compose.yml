@@ -19,6 +19,8 @@
       MODEL_INTERVAL: ${MODEL_INTERVAL:-60}
       LOG_LINES: ${LOG_LINES:-200}
       HISTORY_LIMIT: ${HISTORY_LIMIT:-240}
+      STRATA_URL: ${STRATA_URL:-}
+      STRATA_INTERVAL: ${STRATA_INTERVAL:-5}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     security_opt:

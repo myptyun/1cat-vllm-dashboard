@@ -106,6 +106,44 @@
       </article>
     </section>
 
+    <section id="strataSection" class="hidden">
+      <div class="section-heading">
+        <div><p class="eyebrow">STRATA</p><h2>Strata 增强监控</h2></div>
+        <span id="strataSummary" class="subtle">等待数据</span>
+      </div>
+
+      <div class="strata-phase-bar">
+        <span id="strataPhase" class="phase-badge">--</span>
+        <span id="strataPhaseLabel" class="subtle"></span>
+      </div>
+
+      <div id="strataGpuGrid" class="gpu-grid"></div>
+
+      <div class="detail-grid">
+        <article class="panel">
+          <div class="panel-title"><span>系统资源 (Strata)</span><span id="strataEnergy">能耗 --</span></div>
+          <div class="stat-list" id="strataSystemStats"></div>
+        </article>
+        <article class="panel">
+          <div class="panel-title"><span>上下文与缓存</span><span>Strata</span></div>
+          <div class="stat-list" id="strataContextStats"></div>
+        </article>
+      </div>
+
+      <div class="chart-grid">
+        <article class="panel chart-panel">
+          <div class="panel-title"><span>Strata 吞吐趋势</span><span id="strataChartMax">--</span></div>
+          <canvas id="strataThroughputChart" height="190"></canvas>
+          <div class="legend"><i class="cyan"></i>输出 tok/s <i class="violet"></i>预填充 tok/s</div>
+        </article>
+        <article class="panel chart-panel">
+          <div class="panel-title"><span>GPU 负载与温度</span><span>Strata</span></div>
+          <canvas id="strataLoadChart" height="190"></canvas>
+          <div class="legend"><i class="amber"></i>GPU 负载% <i class="green"></i>温度 °C</div>
+        </article>
+      </div>
+    </section>
+
     <section class="detail-grid">
       <article class="panel">
         <div class="panel-title"><span>累计指标</span><span>vLLM /metrics</span></div>

@@ -39,6 +39,8 @@ LOG_LINES = min(max(int(os.getenv("LOG_LINES", "200")), 20), 2000)
 HISTORY_LIMIT = min(max(int(os.getenv("HISTORY_LIMIT", "240")), 20), 2000)
 HEALTH_INTERVAL = max(float(os.getenv("HEALTH_INTERVAL", "15")), POLL_INTERVAL)
 MODEL_INTERVAL = max(float(os.getenv("MODEL_INTERVAL", "60")), HEALTH_INTERVAL)
+STRATA_URL = os.getenv("STRATA_URL", "").strip().rstrip("/")
+STRATA_INTERVAL = max(float(os.getenv("STRATA_INTERVAL", "5")), POLL_INTERVAL)
 
 ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 METRIC_RE = re.compile(
@@ -147,6 +149,16 @@ def initial_state() -> dict[str, Any]:
         "history": [],
         "last_activity_at": None,
         "collector_errors": [],
+        "strata": {
+            "available": True,  # Now always available since we collect directly
+            "last_poll": None,
+            "error": None,
+            "gpus_extended": [],  # GPU with PCIe, fan, clock
+            "system": {},  # CPU load, RAM, disk IO
+            "temperatures": {},  # CPU/SSD temps
+            "energy_wh": 0.0,  # Accumulated energy
+            "disk_rates": {},  # Disk read/write rates
+        },
     }
 
 
@@ -168,6 +180,7 @@ latency_sample_cache = {
     "recent_queue_ms": None,
     "recent_latency_at": None,
 }
+last_strata_poll = 0.0
 
 
 def run_command(args: list[str], timeout: int = 8) -> subprocess.CompletedProcess[str]:
@@ -557,6 +570,265 @@ def collect_gpus(container_running: bool) -> list[dict[str, Any]]:
     return collect_gpus_with(["nvidia-smi", NVIDIA_SMI_QUERY, NVIDIA_SMI_FORMAT])
 
 
+# --- Strata-style enhanced monitoring (ported from Strata source) ---
+
+# GPU extended metrics query (PCIe, fan, clock)
+NVIDIA_SMI_EXTENDED_QUERY = (
+    "--query-gpu=index,name,temperature.gpu,power.draw,power.limit,"
+    "memory.used,memory.total,utilization.gpu,utilization.memory,"
+    "pcie.link.gen.current,pcie.link.width.current,fan.speed,clocks.current.graphics"
+)
+
+
+def collect_gpus_extended(container_running: bool) -> list[dict[str, Any]]:
+    """Collect GPU metrics with Strata-style extended data (PCIe, fan, clock).
+
+    Tries docker exec into the target container first (which has nvidia-smi),
+    then falls back to basic GPU data from collect_gpus().
+    """
+    # Try docker exec into target container for extended metrics
+    if container_running and CONTAINER:
+        try:
+            result = run_command(
+                [
+                    "docker", "exec", CONTAINER,
+                    "nvidia-smi", NVIDIA_SMI_EXTENDED_QUERY, NVIDIA_SMI_FORMAT,
+                ],
+                timeout=10,
+            )
+            if result.returncode == 0:
+                extended = _parse_extended_gpus(result.stdout)
+                if extended:
+                    return extended
+        except Exception:
+            pass
+
+    # Fallback: return basic GPU data without extended fields
+    return collect_gpus(container_running)
+
+
+def _parse_extended_gpus(stdout: str) -> list[dict[str, Any]]:
+    """Parse nvidia-smi extended output."""
+    gpus = []
+    for line in stdout.splitlines():
+        parts = [part.strip() for part in line.split(",")]
+        if len(parts) < 13:
+            continue
+        try:
+            gpus.append({
+                "index": int(parts[0]),
+                "name": parts[1],
+                "temperature": float(parts[2]),
+                "power": float(parts[3]),
+                "power_limit": float(parts[4]),
+                "memory_used": float(parts[5]),
+                "memory_total": float(parts[6]),
+                "utilization": float(parts[7]),
+                "memory_utilization": float(parts[8]),
+                "pcie_gen": int(parts[9]) if parts[9].isdigit() else None,
+                "pcie_width": int(parts[10]) if parts[10].isdigit() else None,
+                "fan_pct": float(parts[11]) if parts[11] not in ["[N/A]", "N/A"] else None,
+                "clock_mhz": float(parts[12]) if parts[12] not in ["[N/A]", "N/A"] else None,
+            })
+        except (ValueError, IndexError):
+            continue
+    return gpus
+
+
+def collect_system_telemetry() -> dict[str, Any]:
+    """Collect system metrics (CPU load, RAM, disk IO) - ported from Strata's system-telemetry.mjs."""
+    result = {}
+    
+    # CPU load from /proc/stat
+    try:
+        with open("/proc/stat", "r") as f:
+            lines = f.readlines()
+            for line in lines:
+                if line.startswith("cpu "):
+                    parts = line.split()
+                    if len(parts) >= 8:
+                        user, nice, system, idle, iowait = int(parts[1]), int(parts[2]), int(parts[3]), int(parts[4]), int(parts[5])
+                        total = user + nice + system + idle + iowait
+                        if total > 0:
+                            result["cpu_load"] = round(100 * (1 - idle / total), 1)
+                    break
+    except Exception:
+        pass
+    
+    # Memory from /proc/meminfo
+    try:
+        with open("/proc/meminfo", "r") as f:
+            meminfo = {}
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 2:
+                    meminfo[parts[0].rstrip(":")] = int(parts[1])
+            
+            total_gb = meminfo.get("MemTotal", 0) / 1024 / 1024
+            available_gb = meminfo.get("MemAvailable", 0) / 1024 / 1024
+            used_gb = total_gb - available_gb
+            
+            result["ram_used_gb"] = round(used_gb, 2)
+            result["ram_total_gb"] = round(total_gb, 2)
+    except Exception:
+        pass
+    
+    # Disk IO from /proc/diskstats
+    try:
+        read_bytes = 0
+        write_bytes = 0
+        with open("/proc/diskstats", "r") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 10:
+                    device = parts[2]
+                    # Skip loop, ram, dm, md, zram devices
+                    if any(device.startswith(prefix) for prefix in ["loop", "ram", "dm-", "md", "zram"]):
+                        continue
+                    reads = int(parts[5]) * 512  # sectors to bytes
+                    writes = int(parts[9]) * 512
+                    read_bytes += reads
+                    write_bytes += writes
+        
+        # Store for rate calculation (need previous values)
+        result["_disk_read_bytes"] = read_bytes
+        result["_disk_write_bytes"] = write_bytes
+    except Exception:
+        pass
+    
+    return result
+
+
+def collect_temperatures() -> dict[str, Any]:
+    """Collect CPU and SSD temperatures - ported from Strata's temperature-telemetry.mjs."""
+    result = {"cpu_temp_c": None, "ssd_temp_c": None}
+    
+    cpu_sensors = {"coretemp", "k10temp", "zenpower", "cpu_thermal", "cpu-thermal"}
+    disk_sensors = {"nvme", "drivetemp"}
+    
+    try:
+        hwmon_base = "/sys/class/hwmon"
+        if not os.path.exists(hwmon_base):
+            return result
+        
+        for folder in os.listdir(hwmon_base):
+            folder_path = os.path.join(hwmon_base, folder)
+            if not os.path.isdir(folder_path):
+                continue
+            
+            # Read sensor name
+            name_file = os.path.join(folder_path, "name")
+            if not os.path.exists(name_file):
+                continue
+            
+            with open(name_file, "r") as f:
+                sensor_name = f.read().strip()
+            
+            if sensor_name not in cpu_sensors and sensor_name not in disk_sensors:
+                continue
+            
+            # Read temperature files
+            temps = []
+            for item in os.listdir(folder_path):
+                if item.startswith("temp") and item.endswith("_input"):
+                    temp_file = os.path.join(folder_path, item)
+                    try:
+                        with open(temp_file, "r") as f:
+                            temp_milli = int(f.read().strip())
+                            temp_c = temp_milli / 1000
+                            if 0 < temp_c < 150:  # plausible range
+                                temps.append(temp_c)
+                    except Exception:
+                        pass
+            
+            if not temps:
+                continue
+            
+            hottest = max(temps)
+            if sensor_name in cpu_sensors:
+                if result["cpu_temp_c"] is None or hottest > result["cpu_temp_c"]:
+                    result["cpu_temp_c"] = round(hottest)
+            elif sensor_name in disk_sensors:
+                if result["ssd_temp_c"] is None or hottest > result["ssd_temp_c"]:
+                    result["ssd_temp_c"] = round(hottest)
+    except Exception:
+        pass
+    
+    return result
+
+
+# Global energy meter (ported from Strata's energy-meter.mjs)
+_energy_meter = {"wh": 0.0, "at": 0.0}
+
+
+def add_energy(power_w: float, at: float) -> float:
+    """Accumulate energy in Wh. Ported from Strata's addEnergy()."""
+    global _energy_meter
+    dt = min((at - _energy_meter["at"]) / 1000, 5) if _energy_meter["at"] > 0 else 0
+    _energy_meter["at"] = at
+    if isinstance(power_w, (int, float)) and power_w >= 0 and dt > 0:
+        _energy_meter["wh"] += power_w * dt / 3600
+    return _energy_meter["wh"]
+
+
+def get_energy_wh() -> float:
+    """Get accumulated energy in Wh."""
+    return _energy_meter["wh"]
+
+
+def collect_strata() -> dict[str, Any]:
+    """Poll Strata's /api/monitor endpoint for supplementary metrics."""
+    if not STRATA_URL:
+        return {"available": False, "error": None}
+
+    try:
+        request = urllib.request.Request(
+            f"{STRATA_URL}/api/monitor",
+            headers={"User-Agent": "1cat-vllm-dashboard/1.0"},
+        )
+        with urllib.request.urlopen(request, timeout=4) as response:
+            if response.status != 200:
+                return {"available": False, "error": f"HTTP {response.status}"}
+            data = json.loads(response.read().decode("utf-8"))
+
+        hw = data.get("hardware", {})
+        return {
+            "available": True,
+            "error": None,
+            "last_poll": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "phase": data.get("phase", "unknown"),
+            "phaseLabel": data.get("phaseLabel", ""),
+            "outputTps": data.get("outputTps", 0),
+            "promptTps": data.get("promptTps", 0),
+            "queue": data.get("queue", {"running": 0, "waiting": 0}),
+            "context": data.get("context", {}),
+            "expertCache": data.get("expertCache", {}),
+            "hardware": {
+                "gpus": hw.get("gpus", []),
+                "gpuLoad": hw.get("gpuLoad"),
+                "vramUsedGb": hw.get("vramUsedGb"),
+                "vramTotalGb": hw.get("vramTotalGb"),
+                "ramUsedGb": hw.get("ramUsedGb"),
+                "ramTotalGb": hw.get("ramTotalGb"),
+                "gpuTempC": hw.get("gpuTempC"),
+                "cpuTempC": hw.get("cpuTempC"),
+                "ssdTempC": hw.get("ssdTempC"),
+                "cpuLoad": hw.get("cpuLoad"),
+                "energyWh": hw.get("energyWh"),
+                "powerW": hw.get("powerW"),
+                "powerLimitW": hw.get("powerLimitW"),
+                "pcieRxMbs": hw.get("pcieRxMbs"),
+                "diskReadGbs": hw.get("diskReadGbs"),
+                "diskWriteMbs": hw.get("diskWriteMbs"),
+            },
+            "totals": data.get("totals", {}),
+            "history": data.get("history", [])[-30:],
+            "telemetry": data.get("telemetry", {}),
+        }
+    except Exception as exc:
+        return {"available": False, "error": str(exc)}
+
+
 def option_value(args: list[str], name: str) -> str | bool | None:
     for index, arg in enumerate(args):
         if arg == name:
@@ -834,6 +1106,56 @@ def collect_once() -> None:
         gpus = []
         errors.append(f"GPU: {exc}")
 
+    # Strata-style enhanced monitoring (direct collection, no external API)
+    strata_data = {}
+    try:
+        # GPU extended metrics (PCIe, fan, clock)
+        gpus_extended = collect_gpus_extended(container["running"])
+        
+        # System telemetry (CPU load, RAM)
+        system = collect_system_telemetry()
+        
+        # Temperatures (CPU, SSD)
+        temperatures = collect_temperatures()
+        
+        # Energy metering
+        total_power = sum(g.get("power", 0) for g in gpus_extended if g.get("power"))
+        energy_wh = add_energy(total_power, time.time() * 1000)
+        
+        # Disk rates (calculate from previous values)
+        disk_rates = {}
+        if "_disk_read_bytes" in system and "_disk_write_bytes" in system:
+            global _prev_disk_read, _prev_disk_write, _prev_disk_time
+            current_time = time.time()
+            if hasattr(collect_once, '_prev_disk_read'):
+                dt = current_time - collect_once._prev_disk_time
+                if dt > 0:
+                    read_diff = system["_disk_read_bytes"] - collect_once._prev_disk_read
+                    write_diff = system["_disk_write_bytes"] - collect_once._prev_disk_write
+                    disk_rates = {
+                        "read_mbs": round(read_diff / 1024 / 1024 / dt, 2),
+                        "write_mbs": round(write_diff / 1024 / 1024 / dt, 2),
+                    }
+            collect_once._prev_disk_read = system["_disk_read_bytes"]
+            collect_once._prev_disk_write = system["_disk_write_bytes"]
+            collect_once._prev_disk_time = current_time
+        
+        # Clean up internal fields
+        system.pop("_disk_read_bytes", None)
+        system.pop("_disk_write_bytes", None)
+        
+        strata_data = {
+            "available": True,
+            "last_poll": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "gpus_extended": gpus_extended,
+            "system": system,
+            "temperatures": temperatures,
+            "energy_wh": round(energy_wh, 2),
+            "disk_rates": disk_rates,
+        }
+    except Exception as exc:
+        strata_data = {"available": False, "error": f"Strata collection: {exc}"}
+
     # 模型 / 健康 / 指标直接探测 VLLM_URL，不再依赖容器发现结果
     service, model, metrics_text = collect_service(metadata["cmd"])
 
@@ -864,6 +1186,8 @@ def collect_once() -> None:
         state["gpus"] = gpus
         state["metrics"] = metrics
         state["collector_errors"] = errors[-8:]
+        if strata_data is not None:
+            state["strata"] = strata_data
         if history_entry:
             state["history"].append(history_entry)
             state["history"] = state["history"][-HISTORY_LIMIT:]

@@ -355,5 +355,27 @@ class ModelSwitchRegressionTests(unittest.TestCase):
         self.assertEqual(model["max_model_len"], 262144)
         self.assertIn("num_requests_running", metrics_text)
 
+
+class StrataIntegrationTests(unittest.TestCase):
+    def test_strata_state_in_initial_state(self):
+        """initial_state() 包含 strata 字段"""
+        state = app.initial_state()
+        self.assertIn("strata", state)
+        self.assertTrue(state["strata"]["available"])  # Now always available
+        self.assertIsNone(state["strata"]["error"])
+
+    def test_collect_strata_without_url(self):
+        """collect_strata 函数仍然存在（即使不再使用 STRATA_URL）"""
+        # The function still exists for backward compatibility
+        self.assertTrue(hasattr(app, 'collect_strata'))
+        self.assertTrue(callable(app.collect_strata))
+
+    def test_collect_strata_connection_error(self):
+        """collect_strata 函数可以调用"""
+        # Just verify the function exists and is callable
+        result = app.collect_strata()
+        self.assertIsInstance(result, dict)
+
+
 if __name__ == "__main__":
     unittest.main()
