@@ -4,6 +4,8 @@ const byId = (id) => document.getElementById(id);
 let dashboardState = null;
 let autoLogs = true;
 let sparkHistory = [];
+let sparkMinDecode = Infinity, sparkMaxDecode = 0;
+let sparkMinPrefill = Infinity, sparkMaxPrefill = 0;
 
 function number(value, digits = 1) {
   return Number(value || 0).toLocaleString("zh-CN", {
@@ -140,12 +142,11 @@ function renderCoreMetrics(data) {
   if (model.attention_backend) tagsHtml.push(`<span class="tag">${escapeHtml(model.attention_backend)}</span>`);
   byId("ccModelTags").innerHTML = tagsHtml.join("");
 
-  // Card 2: Speed
-  safeText("ccDecodeTps", number(metrics.generation_tps));
-  safeText("ccPromptTps", number(metrics.prompt_tps));
-  safeText("ccDecodeAvg", latency(metrics.recent_decode_ms));
-  safeText("ccPrefillAvg", latency(metrics.recent_prefill_ms));
-  safeText("ccPerRequest", latency(metrics.recent_e2e_ms));
+  // Card 2: Speed (Strata style)
+  const genTps = metrics.generation_tps || 0;
+  const promptTps = metrics.prompt_tps || 0;
+  safeText("ccDecodeTps", number(genTps));
+  safeText("ccPromptTps", number(promptTps));
 
   // Card 3: GPU Load
   const avgUtil = gpus.length ? gpus.reduce((s, g) => s + (g.utilization || 0), 0) / gpus.length : 0;
@@ -154,6 +155,7 @@ function renderCoreMetrics(data) {
   byId("ccGpuLoadTags").innerHTML = gpus.map((g) =>
     `<span class="gpu-tag">GPU${g.index} ${Math.round(g.utilization)}%</span>`
   ).join("");
+  drawSparkline("sparkGpuLoad", sparkHistory.map((h) => h.gen), "#31d69b");
 
   // Card 4: VRAM
   const usedMiB = gpus.reduce((s, g) => s + (g.memory_used || 0), 0);
@@ -183,11 +185,26 @@ function renderCoreMetrics(data) {
     `<span class="gpu-tag">GPU${g.index} ${Math.round(g.power)}W</span>`
   ).join("");
 
-  // Sparkline for speed
-  sparkHistory.push({ gen: metrics.generation_tps || 0, prompt: metrics.prompt_tps || 0 });
-  if (sparkHistory.length > 40) sparkHistory.shift();
-  drawSparkline("sparkSpeed", sparkHistory.map((h) => h.gen), "#24d5e8");
-  drawSparkline("sparkGpuLoad", sparkHistory.map((h) => h.gen), "#31d69b");
+  // Sparkline for speed (Strata: dual sparklines at bottom)
+  sparkHistory.push({ gen: genTps, prompt: promptTps });
+  if (sparkHistory.length > 60) sparkHistory.shift();
+
+  // Track min/max
+  if (genTps > 0) { if (genTps < sparkMinDecode) sparkMinDecode = genTps; if (genTps > sparkMaxDecode) sparkMaxDecode = genTps; }
+  if (promptTps > 0) { if (promptTps < sparkMinPrefill) sparkMinPrefill = promptTps; if (promptTps > sparkMaxPrefill) sparkMaxPrefill = promptTps; }
+
+  const decodeMin = sparkMinDecode === Infinity ? 0 : sparkMinDecode;
+  const decodeMax = sparkMaxDecode;
+  const prefillMin = sparkMinPrefill === Infinity ? 0 : sparkMinPrefill;
+  const prefillMax = sparkMaxPrefill;
+
+  safeText("ccDecodeMin", number(decodeMin));
+  safeText("ccDecodeMax", number(decodeMax));
+  safeText("ccPrefillMin", number(prefillMin));
+  safeText("ccPrefillMax", number(prefillMax));
+
+  drawSparkline("sparkSpeedDecode", sparkHistory.map((h) => h.gen), "#24d5e8");
+  drawSparkline("sparkSpeedPrefill", sparkHistory.map((h) => h.prompt), "#a78bfa");
 }
 
 // === Row 3: Hardware Info ===
@@ -366,8 +383,8 @@ function drawSparkline(canvasId, values, color) {
   const canvas = byId(canvasId);
   if (!canvas || !values.length) return;
   const ratio = window.devicePixelRatio || 1;
-  const width = canvas.clientWidth || 200;
-  const height = canvas.clientHeight || 36;
+  const width = canvas.clientWidth || canvas.parentElement ? canvas.parentElement.clientWidth / 2 : 200;
+  const height = canvas.clientHeight || canvas.parentElement ? canvas.parentElement.clientHeight : 60;
   if (width <= 0 || height <= 0) return;
   canvas.width = width * ratio;
   canvas.height = height * ratio;
@@ -377,19 +394,20 @@ function drawSparkline(canvasId, values, color) {
 
   const max = Math.max(...values, 1);
   const step = values.length > 1 ? width / (values.length - 1) : width;
+  const topPad = 4;
 
   // Fill gradient
   ctx.beginPath();
   ctx.moveTo(0, height);
   values.forEach((v, i) => {
     const x = i * step;
-    const y = height - (Number(v || 0) / max) * (height - 4);
+    const y = height - (Number(v || 0) / max) * (height - topPad);
     ctx.lineTo(x, y);
   });
   ctx.lineTo((values.length - 1) * step, height);
   ctx.closePath();
   const grad = ctx.createLinearGradient(0, 0, 0, height);
-  grad.addColorStop(0, hexToRgba(color, 0.3));
+  grad.addColorStop(0, hexToRgba(color, 0.25));
   grad.addColorStop(1, "rgba(0,0,0,0)");
   ctx.fillStyle = grad;
   ctx.fill();
@@ -398,7 +416,7 @@ function drawSparkline(canvasId, values, color) {
   ctx.beginPath();
   values.forEach((v, i) => {
     const x = i * step;
-    const y = height - (Number(v || 0) / max) * (height - 4);
+    const y = height - (Number(v || 0) / max) * (height - topPad);
     if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
   });
   ctx.strokeStyle = color;

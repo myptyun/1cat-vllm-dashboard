@@ -50,16 +50,24 @@
         <div class="cc-tags" id="ccModelTags"></div>
       </article>
 
-      <article class="core-card" id="cardSpeed">
-        <div class="cc-title">Speed</div>
-        <div class="cc-main"><b id="ccDecodeTps">0</b><small>tok/s</small></div>
-        <div class="cc-sub">Prefill <b id="ccPromptTps">0</b> tok/s</div>
-        <div class="cc-extra">
-          <div><span>Decode avg</span><strong id="ccDecodeAvg">-</strong></div>
-          <div><span>Prefill avg</span><strong id="ccPrefillAvg">-</strong></div>
-          <div><span>每请求</span><strong id="ccPerRequest">-</strong></div>
+      <article class="core-card speed-card" id="cardSpeed">
+        <div class="cc-title"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v10l4.5 4.5"/><circle cx="12" cy="12" r="10"/></svg> Speed</div>
+        <div class="speed-columns">
+          <div class="speed-col speed-decode">
+            <div class="speed-number"><b id="ccDecodeTps">0</b><small>t/s</small></div>
+            <div class="speed-label">Decode now</div>
+            <div class="speed-range">min <span id="ccDecodeMin">0</span> · max <span id="ccDecodeMax">0</span></div>
+          </div>
+          <div class="speed-col speed-prefill">
+            <div class="speed-number"><b id="ccPromptTps">0</b><small>t/s</small></div>
+            <div class="speed-label">Prefill this request</div>
+            <div class="speed-range">min <span id="ccPrefillMin">0</span> · max <span id="ccPrefillMax">0</span></div>
+          </div>
         </div>
-        <canvas id="sparkSpeed" class="sparkline"></canvas>
+        <div class="speed-sparkline-area">
+          <canvas id="sparkSpeedDecode" class="sparkline"></canvas>
+          <canvas id="sparkSpeedPrefill" class="sparkline"></canvas>
+        </div>
       </article>
 
       <article class="core-card" id="cardGpuLoad">
