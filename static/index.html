@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>1CAT vLLM 监控面板</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <p class="eyebrow">1CAT INFERENCE OPERATIONS</p>
+      <h1>vLLM 监控面板</h1>
+    </div>
+    <div class="top-status">
+      <span id="liveDot" class="status-dot"></span>
+      <div>
+        <strong id="serviceStatus">正在连接</strong>
+        <small id="updatedAt">等待首次采集</small>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero-grid">
+      <article class="panel model-panel">
+        <div class="panel-title">
+          <span>当前模型</span>
+          <span id="containerBadge" class="badge muted">UNKNOWN</span>
+        </div>
+        <div class="model-title-row">
+          <h2 id="modelName">未加载</h2>
+          <div id="modelTags" class="tags"></div>
+        </div>
+        <div class="model-meta">
+          <div><span>目标容器</span><strong id="containerName">-</strong></div>
+          <div><span>运行时长</span><strong id="uptime">-</strong></div>
+          <div><span>健康接口延迟</span><strong id="latency">-</strong></div>
+          <div><span>重启次数</span><strong id="restartCount">-</strong></div>
+        </div>
+      </article>
+
+      <article class="panel control-panel">
+        <div class="panel-title"><span>容器控制</span><span id="imageName" class="subtle">-</span></div>
+        <div class="control-status">
+          <strong id="controlState">读取中</strong>
+          <span id="resourceSummary">CPU - · RAM -</span>
+        </div>
+        <div class="button-row">
+          <button class="button start" data-action="start">启动</button>
+          <button class="button stop" data-action="stop">停止</button>
+          <button class="button restart" data-action="restart">重启</button>
+        </div>
+        <p id="actionMessage" class="action-message"></p>
+      </article>
+    </section>
+
+    <section class="metric-grid">
+      <article class="metric-card">
+        <span>生成吞吐（采样窗口）</span>
+        <strong><b id="generationTps">0</b><small>tok/s</small></strong>
+        <em id="throughputSource">等待吞吐样本</em>
+      </article>
+      <article class="metric-card">
+        <span>预填充吞吐（采样窗口）</span>
+        <strong><b id="promptTps">0</b><small>tok/s</small></strong>
+        <em id="lastActivity">暂无活动</em>
+      </article>
+      <article class="metric-card">
+        <span>运行 / 等待</span>
+        <strong><b id="requestQueue">0 / 0</b><small>请求</small></strong>
+        <em id="requestsTotal">累计 0</em>
+      </article>
+      <article class="metric-card">
+        <span>KV Cache</span>
+        <strong><b id="kvUsage">0</b><small>%</small></strong>
+        <div class="progress"><i id="kvBar"></i></div>
+      </article>
+    </section>
+
+    <section>
+      <div class="section-heading">
+        <div><p class="eyebrow">HARDWARE</p><h2>GPU 实时状态</h2></div>
+        <span id="gpuSummary" class="subtle">等待 GPU 数据</span>
+      </div>
+      <div id="gpuGrid" class="gpu-grid"></div>
+    </section>
+
+    <section class="chart-grid">
+      <article class="panel chart-panel">
+        <div class="panel-title"><span>生成吞吐趋势</span><span id="generationChartMax">窗口峰值 0 tok/s</span></div>
+        <canvas id="generationChart" height="190"></canvas>
+        <div class="legend"><i class="cyan"></i>生成 tok/s，独立纵轴</div>
+      </article>
+      <article class="panel chart-panel">
+        <div class="panel-title"><span>预填充吞吐趋势</span><span id="promptChartMax">窗口峰值 0 tok/s</span></div>
+        <canvas id="promptChart" height="190"></canvas>
+        <div class="legend"><i class="violet"></i>预填充 tok/s，独立纵轴</div>
+      </article>
+      <article class="panel chart-panel">
+        <div class="panel-title"><span>队列与 KV Cache</span><span>实时负载</span></div>
+        <canvas id="loadChart" height="190"></canvas>
+        <div class="legend"><i class="amber"></i>KV Cache % <i class="green"></i>运行请求</div>
+      </article>
+    </section>
+
+    <section class="detail-grid">
+      <article class="panel">
+        <div class="panel-title"><span>累计指标</span><span>vLLM /metrics</span></div>
+        <div class="stat-list">
+          <div><span>Prompt Tokens</span><strong id="promptTotal">0</strong></div>
+          <div><span>Generation Tokens</span><strong id="generationTotal">0</strong></div>
+          <div><span>正常结束（stop）</span><strong id="successTotal">0</strong></div>
+          <div><span>长度截断（length）</span><strong id="lengthTotal">0</strong></div>
+          <div><span>客户端中止（abort）</span><strong id="abortTotal">0</strong></div>
+          <div><span>错误请求</span><strong id="errorTotal">0</strong></div>
+          <div><span>抢占次数</span><strong id="preemptionsTotal">0</strong></div>
+          <div><span>Prefix Cache 命中率</span><strong id="prefixHitRate">0%</strong></div>
+        </div>
+      </article>
+      <article class="panel">
+        <div class="panel-title"><span>容器资源</span><span id="containerId">-</span></div>
+        <div class="stat-list">
+          <div><span>CPU 占用逻辑核</span><strong id="cpuCores">0 核</strong></div>
+          <div><span>整机 CPU 占比</span><strong id="cpuHostPercent">0%</strong></div>
+          <div><span>容器 CPU 配额利用率</span><strong id="cpuCapacityPercent">0%</strong></div>
+          <div><span>Docker 原始 CPU（单核=100%）</span><strong id="cpuPercent">0%</strong></div>
+          <div><span>可用 / 主机逻辑 CPU</span><strong id="cpuCapacity">-</strong></div>
+          <div><span>内存</span><strong id="memoryUsage">-</strong></div>
+          <div><span>内存占比（Docker 口径）</span><strong id="memoryPercent">0%</strong></div>
+          <div><span>网络累计（接收 / 发送）</span><strong id="netIo">-</strong></div>
+          <div><span>块设备累计（读取 / 写入）</span><strong id="blockIo">-</strong></div>
+          <div><span>PID / 线程任务数</span><strong id="pids">0</strong></div>
+        </div>
+      </article>
+    </section>
+
+    <section class="panel">
+      <div class="panel-title"><span>最近一次请求延迟样本</span><span id="recentLatencyAt">等待新样本</span></div>
+      <div class="stat-list latency-list">
+        <div><span>首 Token 延迟（TTFT）</span><strong id="recentTtft">-</strong></div>
+        <div><span>输出 Token 间隔（TPOT）</span><strong id="recentTpot">-</strong></div>
+        <div><span>端到端延迟（E2E）</span><strong id="recentE2e">-</strong></div>
+        <div><span>队列等待</span><strong id="recentQueue">-</strong></div>
+      </div>
+    </section>
+
+    <section class="panel log-panel">
+      <div class="panel-title">
+        <span>运行日志</span>
+        <div class="log-actions">
+          <span id="logBadge" class="subtle"></span>
+          <button id="autoLogButton" class="text-button">自动刷新：开</button>
+          <button id="refreshLogButton" class="text-button">立即刷新</button>
+        </div>
+      </div>
+      <pre id="logBox">正在读取日志...</pre>
+    </section>
+
+    <section id="errorPanel" class="error-panel hidden"></section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
