@@ -23,5 +23,7 @@
       STRATA_INTERVAL: ${STRATA_INTERVAL:-5}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+      - /usr/bin/nvidia-smi:/usr/bin/nvidia-smi:ro
+      - /usr/lib/x86_64-linux-gnu/libnvidia-ml.so.580.196.07:/usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1:ro
     security_opt:
       - no-new-privileges:true

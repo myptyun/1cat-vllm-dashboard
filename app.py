@@ -566,7 +566,7 @@ def collect_gpus(container_running: bool) -> list[dict[str, Any]]:
         )
         if gpus:
             return gpus
-    # 容器未知 / host 网络 / 容器内无 nvidia-smi 时，直接读宿主机 nvidia-smi
+    # 宿主机挂载了 nvidia-smi 及 libnvidia-ml 时直接在容器内执行
     return collect_gpus_with(["nvidia-smi", NVIDIA_SMI_QUERY, NVIDIA_SMI_FORMAT])
 
 
@@ -1107,27 +1107,25 @@ def collect_once() -> None:
         errors.append(f"GPU: {exc}")
 
     # Strata-style enhanced monitoring (direct collection, no external API)
-    strata_data = {}
     try:
         # GPU extended metrics (PCIe, fan, clock)
         gpus_extended = collect_gpus_extended(container["running"])
-        
+
         # System telemetry (CPU load, RAM)
         system = collect_system_telemetry()
-        
+
         # Temperatures (CPU, SSD)
         temperatures = collect_temperatures()
-        
+
         # Energy metering
         total_power = sum(g.get("power", 0) for g in gpus_extended if g.get("power"))
         energy_wh = add_energy(total_power, time.time() * 1000)
-        
+
         # Disk rates (calculate from previous values)
         disk_rates = {}
         if "_disk_read_bytes" in system and "_disk_write_bytes" in system:
-            global _prev_disk_read, _prev_disk_write, _prev_disk_time
             current_time = time.time()
-            if hasattr(collect_once, '_prev_disk_read'):
+            if hasattr(collect_once, "_prev_disk_read"):
                 dt = current_time - collect_once._prev_disk_time
                 if dt > 0:
                     read_diff = system["_disk_read_bytes"] - collect_once._prev_disk_read
@@ -1139,11 +1137,11 @@ def collect_once() -> None:
             collect_once._prev_disk_read = system["_disk_read_bytes"]
             collect_once._prev_disk_write = system["_disk_write_bytes"]
             collect_once._prev_disk_time = current_time
-        
+
         # Clean up internal fields
         system.pop("_disk_read_bytes", None)
         system.pop("_disk_write_bytes", None)
-        
+
         strata_data = {
             "available": True,
             "last_poll": datetime.now().astimezone().isoformat(timespec="seconds"),
