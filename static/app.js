@@ -489,6 +489,127 @@ function drawCharts(history) {
   ], 100);
 }
 
+// === Engine History Chart (from container logs, 10s intervals) ===
+function drawEngineHistoryChart(engineHistory) {
+  if (!engineHistory || !engineHistory.length) {
+    safeText("engineHistoryInfo", "0 条记录");
+    return;
+  }
+
+  const samples = engineHistory.slice(-120); // last 120 entries = ~20 minutes
+  const promptValues = samples.map((item) => item.prompt_tps || 0);
+  const genValues = samples.map((item) => item.generation_tps || 0);
+  const kvValues = samples.map((item) => item.kv_cache_pct || 0);
+  const runningValues = samples.map((item) => item.running || 0);
+
+  const promptMax = Math.max(...promptValues, 1);
+  const genMax = Math.max(...genValues, 1);
+  const info = `${samples.length} 条 · Prefill 峰值 ${number(promptMax)} · Decode 峰值 ${number(genMax)} tok/s`;
+  safeText("engineHistoryInfo", info);
+
+  // Draw multi-series chart with dual Y axes
+  const canvas = byId("engineHistoryChart");
+  if (!canvas) return;
+  const { context, width, height } = setupCanvas(canvas);
+  const padding = { top: 12, right: 50, bottom: 24, left: 50 };
+  const plotWidth = Math.max(width - padding.left - padding.right, 1);
+  const plotHeight = height - padding.top - padding.bottom;
+
+  // Token Y axis (left) - for prompt/gen tps
+  const tokenMax = Math.max(promptMax, genMax, 1);
+  const tokenAxisMax = tokenMax <= 10 ? Math.ceil(tokenMax) : Math.ceil(tokenMax / 10) * 10;
+
+  // Percentage Y axis (right) - for KV cache %
+  const pctMax = 100;
+
+  // Grid lines
+  context.strokeStyle = "rgba(130,175,202,.14)";
+  context.fillStyle = "#6f8b9c";
+  context.font = "10px Segoe UI";
+  context.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) {
+    const y = padding.top + plotHeight * i / 4;
+    context.beginPath();
+    context.moveTo(padding.left, y);
+    context.lineTo(width - padding.right, y);
+    context.stroke();
+    // Left axis labels (tokens)
+    context.fillText(number(tokenAxisMax * (4 - i) / 4, 0), 4, y + 3);
+    // Right axis labels (percentage)
+    context.fillText(`${Math.round(pctMax * (4 - i) / 4)}%`, width - padding.right + 4, y + 3);
+  }
+
+  const count = samples.length;
+  const step = count > 1 ? plotWidth / (count - 1) : plotWidth;
+
+  // Draw KV cache % (amber, right axis)
+  context.beginPath();
+  context.strokeStyle = "#f5b942";
+  context.lineWidth = 1.5;
+  kvValues.forEach((v, i) => {
+    const x = padding.left + i * step;
+    const y = padding.top + plotHeight - Math.min(v / pctMax, 1) * plotHeight;
+    if (i === 0) context.moveTo(x, y); else context.lineTo(x, y);
+  });
+  context.stroke();
+
+  // Draw running requests (green, scaled to token axis)
+  const runMax = Math.max(...runningValues, 1);
+  context.beginPath();
+  context.strokeStyle = "#31d69b";
+  context.lineWidth = 1.5;
+  runningValues.forEach((v, i) => {
+    const x = padding.left + i * step;
+    const y = padding.top + plotHeight - Math.min(v / Math.max(runMax, tokenAxisMax / 10), 1) * plotHeight;
+    if (i === 0) context.moveTo(x, y); else context.lineTo(x, y);
+  });
+  context.stroke();
+
+  // Draw prompt tps (cyan, left axis) with fill
+  context.beginPath();
+  context.moveTo(padding.left, padding.top + plotHeight);
+  promptValues.forEach((v, i) => {
+    const x = padding.left + i * step;
+    const y = padding.top + plotHeight - Math.min(v / tokenAxisMax, 1) * plotHeight;
+    context.lineTo(x, y);
+  });
+  context.lineTo(padding.left + (count - 1) * step, padding.top + plotHeight);
+  context.closePath();
+  const grad = context.createLinearGradient(0, padding.top, 0, padding.top + plotHeight);
+  grad.addColorStop(0, "rgba(36,213,232,.2)");
+  grad.addColorStop(1, "rgba(36,213,232,0)");
+  context.fillStyle = grad;
+  context.fill();
+
+  context.beginPath();
+  context.strokeStyle = "#24d5e8";
+  context.lineWidth = 2;
+  promptValues.forEach((v, i) => {
+    const x = padding.left + i * step;
+    const y = padding.top + plotHeight - Math.min(v / tokenAxisMax, 1) * plotHeight;
+    if (i === 0) context.moveTo(x, y); else context.lineTo(x, y);
+  });
+  context.stroke();
+
+  // Draw generation tps (violet, left axis)
+  context.beginPath();
+  context.strokeStyle = "#a78bfa";
+  context.lineWidth = 2;
+  genValues.forEach((v, i) => {
+    const x = padding.left + i * step;
+    const y = padding.top + plotHeight - Math.min(v / tokenAxisMax, 1) * plotHeight;
+    if (i === 0) context.moveTo(x, y); else context.lineTo(x, y);
+  });
+  context.stroke();
+
+  // X axis labels
+  context.fillStyle = "#6f8b9c";
+  if (count > 0) {
+    context.fillText(samples[0].time || "较早", padding.left, height - 4);
+    context.fillText(samples[count - 1].time || "现在", width - padding.right - 30, height - 4);
+  }
+}
+
 // === Power ===
 function renderPower(power) {
   const section = byId("powerSection");
@@ -579,6 +700,7 @@ function renderState(data) {
 
   // Charts
   drawCharts(data.history || []);
+  drawEngineHistoryChart(data.engine_history || []);
 
   // Power
   renderPower(data.power);
@@ -624,6 +746,7 @@ byId("autoLogButton").addEventListener("click", () => {
 window.addEventListener("resize", () => {
   if (dashboardState) {
     drawCharts(dashboardState.history || []);
+    drawEngineHistoryChart(dashboardState.engine_history || []);
     renderCoreMetrics(dashboardState);
     renderContextPanel(dashboardState);
   }

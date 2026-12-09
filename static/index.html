@@ -188,6 +188,23 @@
       </article>
     </section>
 
+    <!-- 引擎吞吐历史（从容器日志解析，每10秒一条） -->
+    <section class="chart-grid">
+      <article class="panel chart-panel" style="grid-column: 1 / -1;">
+        <div class="panel-title">
+          <span>引擎吞吐历史</span>
+          <span id="engineHistoryInfo" class="subtle">0 条记录</span>
+        </div>
+        <canvas id="engineHistoryChart" height="220"></canvas>
+        <div class="legend">
+          <i class="cyan"></i>Prefill tok/s
+          <i class="violet"></i>Decode tok/s
+          <i class="amber"></i>KV Cache %
+          <i class="green"></i>运行请求
+        </div>
+      </article>
+    </section>
+
     <!-- 电力监控 -->
     <section id="powerSection" class="hidden">
       <div class="section-heading">

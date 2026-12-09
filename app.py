@@ -41,6 +41,7 @@ STRATA_URL = os.getenv("STRATA_URL", "").strip().rstrip("/")
 STRATA_INTERVAL = max(float(os.getenv("STRATA_INTERVAL", "5")), POLL_INTERVAL)
 POWER_URL = os.getenv("POWER_URL", "http://10.0.0.110/").strip().rstrip("/")
 POWER_INTERVAL = max(float(os.getenv("POWER_INTERVAL", "10")), POLL_INTERVAL)
+ENGINE_HISTORY_LIMIT = min(max(int(os.getenv("ENGINE_HISTORY_LIMIT", "600")), 60), 5000)
 
 ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 METRIC_RE = re.compile(
@@ -155,6 +156,7 @@ def initial_state() -> dict[str, Any]:
             "recent_engine_stats": [],
         },
         "history": [],
+        "engine_history": [],
         "last_activity_at": None,
         "collector_errors": [],
         "strata": {
@@ -201,6 +203,8 @@ latency_sample_cache = {
     "recent_latency_at": None,
 }
 last_strata_poll = 0.0
+engine_history: list[dict[str, Any]] = []
+_engine_history_times: set[str] = set()
 
 
 def run_command(args: list[str], timeout: int = 8) -> subprocess.CompletedProcess[str]:
@@ -1025,6 +1029,20 @@ def collect_recent_requests() -> list[dict[str, Any]]:
     if recent:
         recent[-1]["request_count"] = request_count
 
+    # Accumulate into persistent engine history (deduplicate by time)
+    global engine_history, _engine_history_times
+    for entry in recent:
+        key = entry["time"]
+        if key not in _engine_history_times:
+            _engine_history_times.add(key)
+            engine_history.append(entry)
+    # Trim to limit
+    if len(engine_history) > ENGINE_HISTORY_LIMIT:
+        removed = engine_history[:-ENGINE_HISTORY_LIMIT]
+        engine_history = engine_history[-ENGINE_HISTORY_LIMIT:]
+        for entry in removed:
+            _engine_history_times.discard(entry["time"])
+
     return recent
 
 
@@ -1389,6 +1407,7 @@ def collect_once() -> None:
         if strata_data is not None:
             state["strata"] = strata_data
         state["power"] = power_data
+        state["engine_history"] = engine_history[-ENGINE_HISTORY_LIMIT:]
         if history_entry:
             state["history"].append(history_entry)
             state["history"] = state["history"][-HISTORY_LIMIT:]
