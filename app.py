@@ -7,12 +7,13 @@ import copy
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import threading
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from urllib.parse import urlparse, urlunparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -42,6 +43,8 @@ STRATA_INTERVAL = max(float(os.getenv("STRATA_INTERVAL", "5")), POLL_INTERVAL)
 POWER_URL = os.getenv("POWER_URL", "http://10.0.0.110/").strip().rstrip("/")
 POWER_INTERVAL = max(float(os.getenv("POWER_INTERVAL", "10")), POLL_INTERVAL)
 ENGINE_HISTORY_LIMIT = min(max(int(os.getenv("ENGINE_HISTORY_LIMIT", "600")), 60), 5000)
+
+DB_PATH = Path(__file__).resolve().parent / "data" / "power_history.db"
 
 ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 METRIC_RE = re.compile(
@@ -205,6 +208,132 @@ latency_sample_cache = {
 last_strata_poll = 0.0
 engine_history: list[dict[str, Any]] = []
 _engine_history_times: set[str] = set()
+_power_db_lock = threading.Lock()
+
+
+def init_power_db() -> None:
+    """Initialize SQLite database for power history."""
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(DB_PATH))
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS power_daily (
+            date TEXT PRIMARY KEY,
+            max_power_w REAL DEFAULT 0,
+            total_kwh REAL DEFAULT 0,
+            samples INTEGER DEFAULT 0,
+            updated_at TEXT
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS power_samples (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp TEXT,
+            active_power_w REAL,
+            total_energy_kwh REAL,
+            date TEXT
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_power_samples_date ON power_samples(date)")
+    conn.commit()
+    conn.close()
+
+
+def save_power_sample(power_w: float, total_kwh: float) -> None:
+    """Save a power sample to the database."""
+    now = datetime.now()
+    date_str = now.strftime("%Y-%m-%d")
+    timestamp = now.isoformat(timespec="seconds")
+
+    with _power_db_lock:
+        conn = sqlite3.connect(str(DB_PATH))
+        try:
+            # Insert sample
+            conn.execute(
+                "INSERT INTO power_samples (timestamp, active_power_w, total_energy_kwh, date) VALUES (?, ?, ?, ?)",
+                (timestamp, power_w, total_kwh, date_str)
+            )
+
+            # Update daily summary
+            conn.execute("""
+                INSERT INTO power_daily (date, max_power_w, total_kwh, samples, updated_at)
+                VALUES (?, ?, ?, 1, ?)
+                ON CONFLICT(date) DO UPDATE SET
+                    max_power_w = MAX(max_power_w, excluded.max_power_w),
+                    total_kwh = excluded.total_kwh,
+                    samples = samples + 1,
+                    updated_at = excluded.updated_at
+            """, (date_str, power_w, total_kwh, timestamp))
+
+            # Cleanup old samples (keep 90 days)
+            cutoff = (now - timedelta(days=90)).strftime("%Y-%m-%d")
+            conn.execute("DELETE FROM power_samples WHERE date < ?", (cutoff,))
+            conn.execute("DELETE FROM power_daily WHERE date < ?", (cutoff,))
+
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def get_power_stats() -> dict[str, Any]:
+    """Get power consumption statistics for today, yesterday, and month."""
+    now = datetime.now()
+    today = now.strftime("%Y-%m-%d")
+    yesterday = (now - timedelta(days=1)).strftime("%Y-%m-%d")
+    month_start = (now - timedelta(days=30)).strftime("%Y-%m-%d")
+
+    with _power_db_lock:
+        conn = sqlite3.connect(str(DB_PATH))
+        conn.row_factory = sqlite3.Row
+        try:
+            # Today's data
+            today_row = conn.execute(
+                "SELECT total_kwh FROM power_daily WHERE date = ?", (today,)
+            ).fetchone()
+            today_kwh = today_row["total_kwh"] if today_row else 0
+
+            # Yesterday's data
+            yesterday_row = conn.execute(
+                "SELECT total_kwh FROM power_daily WHERE date = ?", (yesterday,)
+            ).fetchone()
+            yesterday_kwh = yesterday_row["total_kwh"] if yesterday_row else 0
+
+            # Last 30 days total
+            month_row = conn.execute(
+                "SELECT SUM(total_kwh) as total FROM power_daily WHERE date >= ?", (month_start,)
+            ).fetchone()
+            month_kwh = month_row["total"] if month_row and month_row["total"] else 0
+
+            # Weekly data (last 7 days)
+            week_start = (now - timedelta(days=7)).strftime("%Y-%m-%d")
+            week_rows = conn.execute("""
+                SELECT date, total_kwh FROM power_daily
+                WHERE date >= ? ORDER BY date
+            """, (week_start,)).fetchall()
+
+            # Monthly data (last 30 days)
+            month_rows = conn.execute("""
+                SELECT date, total_kwh FROM power_daily
+                WHERE date >= ? ORDER BY date
+            """, (month_start,)).fetchall()
+
+            # Yearly data (group by month for last 12 months)
+            year_start = (now - timedelta(days=365)).strftime("%Y-%m-%d")
+            year_rows = conn.execute("""
+                SELECT strftime('%Y-%m', date) as month, SUM(total_kwh) as kwh
+                FROM power_daily WHERE date >= ?
+                GROUP BY month ORDER BY month
+            """, (year_start,)).fetchall()
+
+            return {
+                "today_kwh": round(today_kwh, 3),
+                "yesterday_kwh": round(yesterday_kwh, 3),
+                "month_kwh": round(month_kwh, 3),
+                "weekly": [{"date": r["date"], "kwh": round(r["total_kwh"], 3)} for r in week_rows],
+                "monthly": [{"date": r["date"], "kwh": round(r["total_kwh"], 3)} for r in month_rows],
+                "yearly": [{"month": r["month"], "kwh": round(r["kwh"], 3)} for r in year_rows],
+            }
+        finally:
+            conn.close()
 
 
 def run_command(args: list[str], timeout: int = 8) -> subprocess.CompletedProcess[str]:
@@ -1358,6 +1487,15 @@ def collect_once() -> None:
     # Power meter data (IM1253B gateway)
     try:
         power_data = collect_power_data()
+        # Save power sample to database
+        if power_data.get("online") and power_data.get("active_power_w") is not None:
+            try:
+                save_power_sample(
+                    power_data["active_power_w"],
+                    power_data.get("total_energy_kwh") or 0
+                )
+            except Exception as db_exc:
+                pass  # DB save failure shouldn't break monitoring
     except Exception as exc:
         power_data = {"available": False, "error": f"电力采集: {exc}", "online": False,
                       "voltage_v": None, "current_a": None, "active_power_w": None,
@@ -1487,6 +1625,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(payload)
         elif path == "/api/logs":
             self.send_json(get_logs())
+        elif path == "/api/power-stats":
+            try:
+                stats = get_power_stats()
+                self.send_json(stats)
+            except Exception as exc:
+                self.send_json({"error": str(exc)}, 500)
         else:
             self.send_error(404)
 
@@ -1523,6 +1667,13 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
+    # Initialize power database
+    try:
+        init_power_db()
+        print("Power database initialized", flush=True)
+    except Exception as exc:
+        print(f"Power DB init warning: {exc}", flush=True)
+
     target_error = refresh_target()
     collector = threading.Thread(target=poll_loop, name="collector", daemon=True)
     collector.start()

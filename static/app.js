@@ -627,6 +627,9 @@ function drawEngineHistoryChart(engineHistory) {
 }
 
 // === Power ===
+let powerStats = null;
+let powerChartRange = "week";
+
 function renderPower(power) {
   const section = byId("powerSection");
   if (!power || !power.available) {
@@ -644,14 +647,162 @@ function renderPower(power) {
     status.className = "badge bad";
   }
 
-  safeText("powerVoltage", power.voltage_v != null ? number(power.voltage_v, 2) : "--");
-  safeText("powerCurrent", power.current_a != null ? number(power.current_a, 3) : "--");
-  safeText("powerActiveW", power.active_power_w != null ? number(power.active_power_w, 2) : "--");
-  safeText("powerTotalKwh", power.total_energy_kwh != null ? number(power.total_energy_kwh, 3) : "--");
-  safeText("powerFactor", power.power_factor != null ? number(power.power_factor, 3) : "--");
-  safeText("powerFreq", power.frequency_hz != null ? number(power.frequency_hz, 2) : "--");
-  safeText("powerTemp", power.temperature_c != null ? number(power.temperature_c, 1) : "--");
-  safeText("powerCo2", power.co2_kg != null ? number(power.co2_kg, 2) : "--");
+  // Main cards
+  safeText("powerCurrentW", power.active_power_w != null ? number(power.active_power_w, 1) : "--");
+}
+
+async function fetchPowerStats() {
+  try {
+    const res = await fetch("/api/power-stats", { cache: "no-store" });
+    if (res.ok) {
+      powerStats = await res.json();
+      updatePowerStatsDisplay();
+    }
+  } catch (e) {
+    // silently fail
+  }
+}
+
+function updatePowerStatsDisplay() {
+  if (!powerStats) return;
+  safeText("powerTodayKwh", powerStats.today_kwh != null ? number(powerStats.today_kwh, 2) : "--");
+  safeText("powerYesterdayKwh", powerStats.yesterday_kwh != null ? number(powerStats.yesterday_kwh, 2) : "--");
+  safeText("powerMonthKwh", powerStats.month_kwh != null ? number(powerStats.month_kwh, 1) : "--");
+  drawPowerChart();
+}
+
+function drawPowerChart() {
+  if (!powerStats) return;
+  const canvas = byId("powerChartCanvas");
+  if (!canvas) return;
+
+  let data = [];
+  let totalLabel = "";
+  let dateLabel = "";
+
+  if (powerChartRange === "week" && powerStats.weekly) {
+    data = powerStats.weekly.map(d => ({ label: d.date.slice(5), value: d.kwh }));
+    totalLabel = data.reduce((s, d) => s + d.value, 0).toFixed(1);
+    dateLabel = data.length ? `${data[0].label} - ${data[data.length-1].label}` : "--";
+  } else if (powerChartRange === "month" && powerStats.monthly) {
+    data = powerStats.monthly.map(d => ({ label: d.date.slice(5), value: d.kwh }));
+    totalLabel = data.reduce((s, d) => s + d.value, 0).toFixed(1);
+    dateLabel = data.length ? `${data[0].label} - ${data[data.length-1].label}` : "--";
+  } else if (powerChartRange === "year" && powerStats.yearly) {
+    data = powerStats.yearly.map(d => ({ label: d.month, value: d.kwh }));
+    totalLabel = data.reduce((s, d) => s + d.value, 0).toFixed(1);
+    dateLabel = "近12个月";
+  }
+
+  safeText("powerChartTotal", totalLabel || "0");
+  safeText("powerChartDate", dateLabel);
+
+  if (!data.length) {
+    const ctx = canvas.getContext("2d");
+    const ratio = window.devicePixelRatio || 1;
+    const w = canvas.clientWidth || 300;
+    const h = 160;
+    canvas.width = w * ratio;
+    canvas.height = h * ratio;
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = "#6f8b9c";
+    ctx.font = "13px Segoe UI";
+    ctx.textAlign = "center";
+    ctx.fillText("暂无数据", w / 2, h / 2);
+    return;
+  }
+
+  const ratio = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth || 300;
+  const h = 160;
+  canvas.width = w * ratio;
+  canvas.height = h * ratio;
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  const padding = { top: 10, right: 10, bottom: 30, left: 40 };
+  const plotW = w - padding.left - padding.right;
+  const plotH = h - padding.top - padding.bottom;
+  const maxVal = Math.max(...data.map(d => d.value), 0.1);
+  const barW = Math.min(plotW / data.length - 4, 40);
+  const gap = (plotW - barW * data.length) / (data.length + 1);
+
+  // Grid lines
+  ctx.strokeStyle = "rgba(130,175,202,.1)";
+  ctx.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) {
+    const y = padding.top + plotH * i / 4;
+    ctx.beginPath();
+    ctx.moveTo(padding.left, y);
+    ctx.lineTo(w - padding.right, y);
+    ctx.stroke();
+    ctx.fillStyle = "#6f8b9c";
+    ctx.font = "10px Segoe UI";
+    ctx.textAlign = "right";
+    ctx.fillText((maxVal * (4 - i) / 4).toFixed(1), padding.left - 4, y + 3);
+  }
+
+  // Bars
+  data.forEach((d, i) => {
+    const x = padding.left + gap + i * (barW + gap);
+    const barH = (d.value / maxVal) * plotH;
+    const y = padding.top + plotH - barH;
+
+    // Bar gradient
+    const grad = ctx.createLinearGradient(x, y, x, padding.top + plotH);
+    grad.addColorStop(0, "rgba(36, 213, 232, 0.8)");
+    grad.addColorStop(1, "rgba(36, 213, 232, 0.3)");
+    ctx.fillStyle = grad;
+
+    // Rounded top
+    const r = Math.min(3, barW / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + barW - r, y);
+    ctx.quadraticCurveTo(x + barW, y, x + barW, y + r);
+    ctx.lineTo(x + barW, padding.top + plotH);
+    ctx.lineTo(x, padding.top + plotH);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.fill();
+
+    // Label
+    ctx.fillStyle = "#6f8b9c";
+    ctx.font = "9px Segoe UI";
+    ctx.textAlign = "center";
+    ctx.fillText(d.label, x + barW / 2, h - 8);
+
+    // Value on top
+    if (d.value > 0) {
+      ctx.fillStyle = "#e7f3f9";
+      ctx.font = "10px Segoe UI";
+      ctx.fillText(d.value.toFixed(1), x + barW / 2, y - 4);
+    }
+  });
+}
+
+// Power chart toggle and tabs
+function initPowerChart() {
+  const toggle = byId("powerChartToggle");
+  const panel = byId("powerChartPanel");
+  if (toggle && panel) {
+    toggle.addEventListener("click", () => {
+      panel.classList.toggle("hidden");
+      toggle.querySelector("span").textContent = panel.classList.contains("hidden") ? "▼ 用电统计" : "▲ 收起统计";
+      if (!panel.classList.contains("hidden")) drawPowerChart();
+    });
+  }
+
+  document.querySelectorAll(".power-tab").forEach(btn => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".power-tab").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      powerChartRange = btn.dataset.range;
+      drawPowerChart();
+    });
+  });
 }
 
 // === Main render ===
@@ -765,10 +916,16 @@ window.addEventListener("resize", () => {
     drawEngineHistoryChart(dashboardState.engine_history || []);
     renderCoreMetrics(dashboardState);
     renderContextPanel(dashboardState);
+    drawPowerChart();
   }
 });
 
+// Initialize power chart
+initPowerChart();
+
 fetchState();
 fetchLogs();
+fetchPowerStats();
 setInterval(fetchState, 3000);
 setInterval(() => { if (autoLogs) fetchLogs(); }, 10000);
+setInterval(fetchPowerStats, 30000); // Refresh power stats every 30s

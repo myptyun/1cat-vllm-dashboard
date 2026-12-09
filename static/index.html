@@ -216,42 +216,43 @@
     <!-- 电力监控 -->
     <section id="powerSection" class="hidden">
       <div class="section-heading">
-        <div><p class="eyebrow">POWER</p><h2>电力监控</h2></div>
+        <div><p class="eyebrow">POWER</p><h2>用电信息</h2></div>
         <span id="powerStatus" class="badge muted">离线</span>
       </div>
-      <div class="metric-grid power-grid">
-        <article class="metric-card">
-          <span>电压</span>
-          <strong><b id="powerVoltage">--</b><small>V</small></strong>
+      <div class="power-main-grid">
+        <article class="power-main-card">
+          <div class="power-main-value"><b id="powerCurrentW">--</b><small>W</small></div>
+          <div class="power-main-label">当前功率</div>
         </article>
-        <article class="metric-card">
-          <span>电流</span>
-          <strong><b id="powerCurrent">--</b><small>A</small></strong>
+        <article class="power-main-card">
+          <div class="power-main-value"><b id="powerTodayKwh">--</b><small>度</small></div>
+          <div class="power-main-label">今日用电</div>
         </article>
-        <article class="metric-card">
-          <span>有功功率</span>
-          <strong><b id="powerActiveW">--</b><small>W</small></strong>
+        <article class="power-main-card">
+          <div class="power-main-value"><b id="powerMonthKwh">--</b><small>度</small></div>
+          <div class="power-main-label">近一月用电</div>
         </article>
-        <article class="metric-card">
-          <span>有功总电量</span>
-          <strong><b id="powerTotalKwh">--</b><small>kWh</small></strong>
+        <article class="power-main-card">
+          <div class="power-main-value"><b id="powerYesterdayKwh">--</b><small>度</small></div>
+          <div class="power-main-label">昨日用电</div>
         </article>
-        <article class="metric-card">
-          <span>功率因数</span>
-          <strong><b id="powerFactor">--</b><small>PF</small></strong>
-        </article>
-        <article class="metric-card">
-          <span>频率</span>
-          <strong><b id="powerFreq">--</b><small>Hz</small></strong>
-        </article>
-        <article class="metric-card">
-          <span>温度</span>
-          <strong><b id="powerTemp">--</b><small>°C</small></strong>
-        </article>
-        <article class="metric-card">
-          <span>CO2 排放</span>
-          <strong><b id="powerCo2">--</b><small>kg</small></strong>
-        </article>
+      </div>
+
+      <!-- 可折叠统计图 -->
+      <div class="power-chart-toggle" id="powerChartToggle">
+        <span>▼ 用电统计</span>
+      </div>
+      <div class="power-chart-panel hidden" id="powerChartPanel">
+        <div class="power-chart-tabs">
+          <button class="power-tab active" data-range="week">周</button>
+          <button class="power-tab" data-range="month">月</button>
+          <button class="power-tab" data-range="year">年</button>
+        </div>
+        <div class="power-chart-summary">
+          <b id="powerChartTotal">0</b><small>度</small>
+          <span id="powerChartDate">--</span>
+        </div>
+        <canvas id="powerChartCanvas" height="160"></canvas>
       </div>
     </section>
 
