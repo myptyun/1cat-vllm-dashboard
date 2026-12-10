@@ -364,6 +364,61 @@ def get_power_stats() -> dict[str, Any]:
             conn.close()
 
 
+def get_power_intervals() -> dict[str, Any]:
+    """Get power consumption at ~10-minute intervals for today and yesterday (for mini bar charts)."""
+    now = datetime.now()
+    today = now.strftime("%Y-%m-%d")
+    yesterday = (now - timedelta(days=1)).strftime("%Y-%m-%d")
+    # Last 30 days for monthly mini chart
+    month_dates = [(now - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(30)]
+
+    with _power_db_lock:
+        conn = sqlite3.connect(str(DB_PATH))
+        conn.row_factory = sqlite3.Row
+        try:
+            def get_intervals(date_str: str) -> list[float]:
+                """Get kWh consumption per ~10min interval for a given date."""
+                rows = conn.execute(
+                    "SELECT timestamp, total_energy_kwh FROM power_samples WHERE date = ? ORDER BY timestamp",
+                    (date_str,)
+                ).fetchall()
+                if len(rows) < 2:
+                    return [round(r["total_energy_kwh"], 3) for r in rows]
+                # Sample every ~10 minutes (samples come every ~10s, so every 60th sample)
+                interval_size = 60
+                intervals = []
+                for i in range(0, len(rows), interval_size):
+                    intervals.append(round(rows[i]["total_energy_kwh"], 3))
+                return intervals
+
+            def get_intervals_as_kwh(date_str: str) -> list[float]:
+                """Convert meter readings to consumption per interval."""
+                readings = get_intervals(date_str)
+                if not readings:
+                    return []
+                # Consumption per bar = difference between consecutive readings
+                # Show cumulative from start of day
+                base = readings[0]
+                return [round(r - base, 4) for r in readings]
+
+            today_intervals = get_intervals_as_kwh(today)
+            yesterday_intervals = get_intervals_as_kwh(yesterday)
+
+            # Monthly: daily totals for last 30 days
+            monthly = []
+            for d in month_dates:
+                row = conn.execute("SELECT consumption_kwh FROM power_daily WHERE date = ?", (d,)).fetchone()
+                monthly.append(round(row["consumption_kwh"], 3) if row else 0)
+
+            return {
+                "today": today_intervals,
+                "yesterday": yesterday_intervals,
+                "monthly": monthly,
+            }
+        finally:
+            conn.close()
+
+
 def run_command(args: list[str], timeout: int = 8) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         args,
@@ -1657,6 +1712,12 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 stats = get_power_stats()
                 self.send_json(stats)
+            except Exception as exc:
+                self.send_json({"error": str(exc)}, 500)
+        elif path == "/api/power-intervals":
+            try:
+                data = get_power_intervals()
+                self.send_json(data)
             except Exception as exc:
                 self.send_json({"error": str(exc)}, 500)
         else:

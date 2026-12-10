@@ -83,6 +83,7 @@
         <div class="cc-main" id="ccVramMain">0 / 0 GB</div>
         <div class="cc-sub" id="ccVramSub">--</div>
         <div class="cc-gpu-tags" id="ccVramTags"></div>
+        <canvas id="sparkVram" class="sparkline"></canvas>
       </article>
 
       <article class="core-card" id="cardGpuTemp">
@@ -90,13 +91,26 @@
         <div class="cc-main"><b id="ccGpuTempMax">0°C</b></div>
         <div class="cc-sub" id="ccGpuTempSub">--</div>
         <div class="cc-gpu-tags" id="ccGpuTempTags"></div>
+        <canvas id="sparkGpuTemp" class="sparkline"></canvas>
       </article>
 
-      <article class="core-card" id="cardPower">
+      <article class="core-card speed-card" id="cardPower">
         <div class="cc-title">Power</div>
-        <div class="cc-main"><b id="ccPowerTotal">0 W</b></div>
-        <div class="cc-sub" id="ccPowerSub">--</div>
-        <div class="cc-gpu-tags" id="ccPowerTags"></div>
+        <div class="speed-columns">
+          <div class="speed-col">
+            <div class="speed-number"><b id="ccPowerTotal">0</b><small>W</small></div>
+            <div class="speed-label">GPU 合计</div>
+            <div class="cc-gpu-tags" id="ccPowerTags" style="margin-top:4px;padding-bottom:0;"></div>
+          </div>
+          <div class="speed-col">
+            <div class="speed-number"><b id="ccPowerTotalW">--</b><small>W</small></div>
+            <div class="speed-label">总功率</div>
+          </div>
+        </div>
+        <div class="speed-sparkline-area">
+          <canvas id="sparkPowerGpu" class="sparkline"></canvas>
+          <canvas id="sparkPowerTotal" class="sparkline"></canvas>
+        </div>
       </article>
     </section>
 
@@ -117,7 +131,7 @@
       </article>
     </section>
 
-    <!-- 第四行：推理详情（2列） -->
+    <!-- 第四行：上下文占用 + Recent Requests（2列） -->
     <section class="inference-detail-grid">
       <!-- 左：上下文占用 -->
       <article class="panel context-panel">
@@ -131,10 +145,10 @@
             </div>
           </div>
           <div class="context-stats">
-            <div class="ctx-stat"><span class="ctx-dot cached"></span><span>Cached:</span><strong id="ctxCached">0</strong></div>
-            <div class="ctx-stat"><span class="ctx-dot read"></span><span>已读入:</span><strong id="ctxRead">0</strong></div>
-            <div class="ctx-stat"><span class="ctx-dot active"></span><span>Active:</span><strong id="ctxActive">0</strong></div>
-            <div class="ctx-stat"><span class="ctx-dot free"></span><span>Free:</span><strong id="ctxFree">0</strong></div>
+            <div class="ctx-stat"><span class="ctx-dot cached"></span><span>Cached</span><strong id="ctxCached">0</strong></div>
+            <div class="ctx-stat"><span class="ctx-dot read"></span><span>读入中</span><strong id="ctxRead">0</strong></div>
+            <div class="ctx-stat"><span class="ctx-dot active"></span><span>Answer</span><strong id="ctxActive">0</strong></div>
+            <div class="ctx-stat"><span class="ctx-dot free"></span><span>Free</span><strong id="ctxFree">0</strong></div>
           </div>
         </div>
         <div class="context-info-bars" id="contextInfoBars"></div>
@@ -178,16 +192,11 @@
     </section>
 
     <!-- 第六行：图表区域 -->
-    <section class="chart-grid">
+    <section class="chart-grid" style="grid-template-columns: 1fr 1fr;">
       <article class="panel chart-panel">
-        <div class="panel-title"><span>生成吞吐趋势</span><span id="generationChartMax">窗口峰值 0 tok/s</span></div>
+        <div class="panel-title"><span>实时吞吐</span><span id="throughputChartMax">窗口峰值 0 tok/s</span></div>
         <canvas id="generationChart" height="190"></canvas>
-        <div class="legend"><i class="cyan"></i>生成 tok/s，独立纵轴</div>
-      </article>
-      <article class="panel chart-panel">
-        <div class="panel-title"><span>预填充吞吐趋势</span><span id="promptChartMax">窗口峰值 0 tok/s</span></div>
-        <canvas id="promptChart" height="190"></canvas>
-        <div class="legend"><i class="violet"></i>预填充 tok/s，独立纵轴</div>
+        <div class="legend"><i class="cyan"></i>Prefill <i class="violet"></i>Decode</div>
       </article>
       <article class="panel chart-panel">
         <div class="panel-title"><span>队列与 KV Cache</span><span>实时负载</span></div>
@@ -216,27 +225,31 @@
     <!-- 电力监控 -->
     <section id="powerSection" class="hidden">
       <div class="section-heading">
-        <div><p class="eyebrow">POWER</p><h2>用电信息</h2></div>
+        <div><p class="eyebrow">POWER</p><h2>用电信息 <span class="power-chart-toggle" id="powerChartToggle">▸ 统计</span></h2></div>
         <span id="powerStatus" class="badge muted">离线</span>
       </div>
 
       <!-- 主要用电数据 -->
       <div class="power-main-grid">
-        <article class="power-main-card">
-          <div class="power-main-value"><b id="powerCurrentW">--</b><small>W</small></div>
-          <div class="power-main-label">当前功率</div>
+        <article class="core-card" id="cardPowerW">
+          <div class="cc-title">当前功率</div>
+          <div class="cc-main"><b id="powerCurrentW">--</b><small>W</small></div>
+          <canvas id="sparkPowerW" class="sparkline"></canvas>
         </article>
-        <article class="power-main-card">
-          <div class="power-main-value"><b id="powerTodayKwh">--</b><small>度</small></div>
-          <div class="power-main-label">今日用电</div>
+        <article class="core-card" id="cardPowerToday">
+          <div class="cc-title">今日用电</div>
+          <div class="cc-main"><b id="powerTodayKwh">--</b><small>度</small></div>
+          <canvas id="miniBarToday" class="mini-bar-chart"></canvas>
         </article>
-        <article class="power-main-card">
-          <div class="power-main-value"><b id="powerMonthKwh">--</b><small>度</small></div>
-          <div class="power-main-label">近一月用电</div>
+        <article class="core-card" id="cardPowerMonth">
+          <div class="cc-title">近一月用电</div>
+          <div class="cc-main"><b id="powerMonthKwh">--</b><small>度</small></div>
+          <canvas id="miniBarMonth" class="mini-bar-chart"></canvas>
         </article>
-        <article class="power-main-card">
-          <div class="power-main-value"><b id="powerYesterdayKwh">--</b><small>度</small></div>
-          <div class="power-main-label">昨日用电</div>
+        <article class="core-card" id="cardPowerYesterday">
+          <div class="cc-title">昨日用电</div>
+          <div class="cc-main"><b id="powerYesterdayKwh">--</b><small>度</small></div>
+          <canvas id="miniBarYesterday" class="mini-bar-chart"></canvas>
         </article>
       </div>
 
@@ -251,9 +264,6 @@
       </div>
 
       <!-- 可折叠统计图 -->
-      <div class="power-chart-toggle" id="powerChartToggle">
-        <span>▼ 用电统计</span>
-      </div>
       <div class="power-chart-panel hidden" id="powerChartPanel">
         <div class="power-chart-tabs">
           <button class="power-tab active" data-range="week">周</button>

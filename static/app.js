@@ -6,6 +6,9 @@ let autoLogs = true;
 let sparkHistory = [];
 let sparkMinDecode = Infinity, sparkMaxDecode = 0;
 let sparkMinPrefill = Infinity, sparkMaxPrefill = 0;
+let vramHistory = [];
+let tempHistory = [];
+let powerHistory = [];
 
 function number(value, digits = 1) {
   return Number(value || 0).toLocaleString("zh-CN", {
@@ -168,6 +171,9 @@ function renderCoreMetrics(data) {
   byId("ccVramTags").innerHTML = gpus.map((g) =>
     `<span class="gpu-tag">GPU${g.index} ${number((g.memory_used || 0) / 1024)}G</span>`
   ).join("");
+  vramHistory.push(vramPct);
+  if (vramHistory.length > 60) vramHistory.shift();
+  drawSparkline("sparkVram", vramHistory, "#24d5e8");
 
   // Card 5: GPU Temp
   const maxTemp = gpus.length ? Math.max(...gpus.map((g) => g.temperature || 0)) : 0;
@@ -176,14 +182,19 @@ function renderCoreMetrics(data) {
   byId("ccGpuTempTags").innerHTML = gpus.map((g) =>
     `<span class="gpu-tag">GPU${g.index} ${Math.round(g.temperature)}°</span>`
   ).join("");
+  tempHistory.push(maxTemp);
+  if (tempHistory.length > 60) tempHistory.shift();
+  drawSparkline("sparkGpuTemp", tempHistory, "#ff6577");
 
   // Card 6: Power
   const totalPower = gpus.length ? gpus.reduce((s, g) => s + (g.power || 0), 0) : 0;
-  safeText("ccPowerTotal", `${Math.round(totalPower)} W`);
-  safeText("ccPowerSub", gpus.length ? `${gpus.length} 张 GPU 合计` : "--");
+  safeText("ccPowerTotal", `${Math.round(totalPower)}`);
   byId("ccPowerTags").innerHTML = gpus.map((g) =>
     `<span class="gpu-tag">GPU${g.index} ${Math.round(g.power)}W</span>`
   ).join("");
+  powerHistory.push(totalPower);
+  if (powerHistory.length > 60) powerHistory.shift();
+  drawSparkline("sparkPowerGpu", powerHistory, "#f5b942");
 
   // Sparkline for speed (Strata: dual sparklines at bottom)
   sparkHistory.push({ gen: genTps, prompt: promptTps });
@@ -257,29 +268,37 @@ function renderContextPanel(data) {
   safeText("kvRingPercent", `${Math.round(kvUsage)}%`);
   safeText("kvRingDetail", maxModelLen ? `${formatTokens(kvTokens)}/${formatTokens(maxModelLen)}` : `${Math.round(kvUsage)}%`);
 
-  safeText("ctxCached", formatTokens(cached));
-  safeText("ctxRead", number(metrics.prompt_tokens_total || 0, 0));
-  safeText("ctxActive", number(running, 0));
-  safeText("ctxFree", maxModelLen ? formatTokens(freeTokens) : "--");
+  safeText("ctxCached", `${formatTokens(cached)}`);
+  safeText("ctxRead", `${formatTokens(metrics.prompt_tokens_total || 0)}`);
+  safeText("ctxActive", `${formatTokens(kvTokens)}`);
+  safeText("ctxFree", maxModelLen ? `${formatTokens(freeTokens)}` : "--");
 
   // Draw ring
   drawKvRing("kvRingCanvas", kvUsage);
 
-  // Info bars
+  // Info bars with progress bars (reference style)
   const system = (data.strata && data.strata.system) || {};
-  const temps = (data.strata && data.strata.temperatures) || {};
   const maxTemp = gpus.length ? Math.max(...gpus.map((g) => g.temperature || 0)) : 0;
+  const totalVramGB = gpus.reduce((s, g) => s + (g.memory_total || 0), 0) / 1024;
+  const usedVramGB = gpus.reduce((s, g) => s + (g.memory_used || 0), 0) / 1024;
   const infoBars = byId("contextInfoBars");
   const items = [];
-  if (gpus.length) {
-    items.push({ label: "GPU 专家", value: `${gpus.length} 张` });
+
+  if (totalVramGB > 0) {
+    const pct = Math.round(usedVramGB / totalVramGB * 100);
+    items.push({ label: "显存内专家", value: `${number(usedVramGB)} / ${number(totalVramGB)} GB`, pct, color: "var(--green)" });
   }
-  if (system.ram_used_gb != null) {
-    items.push({ label: "系统内存", value: `${number(system.ram_used_gb)} / ${number(system.ram_total_gb)} GB` });
+  if (system.ram_total_gb) {
+    const pct = Math.round((system.ram_used_gb || 0) / system.ram_total_gb * 100);
+    items.push({ label: "系统内存", value: `${number(system.ram_used_gb || 0)} / ${number(system.ram_total_gb)} GB`, pct, color: "var(--cyan)" });
   }
-  items.push({ label: "GPU 温度", value: `${Math.round(maxTemp)}°C` });
+  items.push({ label: "GPU 温度", value: `${Math.round(maxTemp)} °C`, pct: Math.min(maxTemp / 90 * 100, 100), color: "var(--amber)" });
+
   infoBars.innerHTML = items.map((item) =>
-    `<div class="info-bar"><span>${escapeHtml(item.label)}</span><strong>${escapeHtml(item.value)}</strong></div>`
+    `<div class="info-bar">
+      <div class="info-header"><span>${escapeHtml(item.label)}</span><strong>${escapeHtml(item.value)}</strong></div>
+      <div class="bar-track"><div class="bar-fill" style="width:${item.pct}%;background:${item.color}"></div></div>
+    </div>`
   ).join("");
 }
 
@@ -353,8 +372,8 @@ function drawKvRing(canvasId, percent) {
 
   const cx = size / 2;
   const cy = size / 2;
-  const radius = 60;
-  const lineWidth = 10;
+  const radius = 65;
+  const lineWidth = 12;
   const startAngle = -Math.PI / 2;
   const endAngle = startAngle + (Math.PI * 2 * Math.min(percent, 100) / 100);
 
@@ -376,13 +395,15 @@ function drawKvRing(canvasId, percent) {
   }
 }
 
-// === Sparkline ===
+// === Sparkline (smooth Bezier) ===
 function drawSparkline(canvasId, values, color) {
   const canvas = byId(canvasId);
   if (!canvas || !values.length) return;
   const ratio = window.devicePixelRatio || 1;
-  const width = canvas.clientWidth || canvas.parentElement ? canvas.parentElement.clientWidth / 2 : 200;
-  const height = canvas.clientHeight || canvas.parentElement ? canvas.parentElement.clientHeight : 60;
+  const parent = canvas.parentElement;
+  // Use offsetWidth/offsetHeight for reliably sized elements
+  const width = canvas.offsetWidth || (parent ? parent.clientWidth : 200);
+  const height = canvas.offsetHeight || 32;
   if (width <= 0 || height <= 0) return;
   canvas.width = width * ratio;
   canvas.height = height * ratio;
@@ -391,18 +412,37 @@ function drawSparkline(canvasId, values, color) {
   ctx.clearRect(0, 0, width, height);
 
   const max = Math.max(...values, 1);
+  const topPad = 3;
   const step = values.length > 1 ? width / (values.length - 1) : width;
-  const topPad = 4;
+
+  // Compute points
+  const points = values.map((v, i) => ({
+    x: i * step,
+    y: height - (Number(v || 0) / max) * (height - topPad)
+  }));
+
+  // Smooth Bezier curve helper
+  function drawSmoothLine(pts) {
+    if (pts.length < 2) return;
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 0; i < pts.length - 1; i++) {
+      const p0 = pts[Math.max(i - 1, 0)];
+      const p1 = pts[i];
+      const p2 = pts[i + 1];
+      const p3 = pts[Math.min(i + 2, pts.length - 1)];
+      const cp1x = p1.x + (p2.x - p0.x) / 6;
+      const cp1y = p1.y + (p2.y - p0.y) / 6;
+      const cp2x = p2.x - (p3.x - p1.x) / 6;
+      const cp2y = p2.y - (p3.y - p1.y) / 6;
+      ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, p2.x, p2.y);
+    }
+  }
 
   // Fill gradient
-  ctx.beginPath();
-  ctx.moveTo(0, height);
-  values.forEach((v, i) => {
-    const x = i * step;
-    const y = height - (Number(v || 0) / max) * (height - topPad);
-    ctx.lineTo(x, y);
-  });
+  drawSmoothLine(points);
   ctx.lineTo((values.length - 1) * step, height);
+  ctx.lineTo(0, height);
   ctx.closePath();
   const grad = ctx.createLinearGradient(0, 0, 0, height);
   grad.addColorStop(0, hexToRgba(color, 0.25));
@@ -411,12 +451,7 @@ function drawSparkline(canvasId, values, color) {
   ctx.fill();
 
   // Line
-  ctx.beginPath();
-  values.forEach((v, i) => {
-    const x = i * step;
-    const y = height - (Number(v || 0) / max) * (height - topPad);
-    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-  });
+  drawSmoothLine(points);
   ctx.strokeStyle = color;
   ctx.lineWidth = 1.5;
   ctx.stroke();
@@ -435,6 +470,22 @@ function setupCanvas(canvas) {
   context.setTransform(ratio, 0, 0, ratio, 0, 0);
   context.clearRect(0, 0, width, height);
   return { context, width, height };
+}
+
+function drawSmoothLine(ctx, pts) {
+  if (pts.length < 2) return;
+  ctx.moveTo(pts[0].x, pts[0].y);
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(i - 1, 0)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(i + 2, pts.length - 1)];
+    const cp1x = p1.x + (p2.x - p0.x) / 6;
+    const cp1y = p1.y + (p2.y - p0.y) / 6;
+    const cp2x = p2.x - (p3.x - p1.x) / 6;
+    const cp2y = p2.y - (p3.y - p1.y) / 6;
+    ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, p2.x, p2.y);
+  }
 }
 
 function drawLineChart(canvasId, series, maxOverride = null) {
@@ -461,22 +512,24 @@ function drawLineChart(canvasId, series, maxOverride = null) {
   }
   const count = Math.max(...series.map((item) => item.values.length), 1);
   series.forEach((item) => {
+    const pts = item.values.map((value, index) => ({
+      x: padding.left + (count <= 1 ? 0 : index / (count - 1) * plotWidth),
+      y: padding.top + plotHeight - Math.min(Number(value || 0) / max, 1) * plotHeight
+    }));
+
+    // Smooth line
     context.beginPath();
     context.strokeStyle = item.color;
     context.lineWidth = 2;
-    item.values.forEach((value, index) => {
-      const x = padding.left + (count <= 1 ? 0 : index / (count - 1) * plotWidth);
-      const y = padding.top + plotHeight - Math.min(Number(value || 0) / max, 1) * plotHeight;
-      if (index === 0) context.moveTo(x, y); else context.lineTo(x, y);
-    });
+    drawSmoothLine(context, pts);
     context.stroke();
-    item.values.forEach((value, index) => {
-      if (Number(value || 0) <= 0) return;
-      const x = padding.left + (count <= 1 ? 0 : index / (count - 1) * plotWidth);
-      const y = padding.top + plotHeight - Math.min(Number(value) / max, 1) * plotHeight;
+
+    // Dots
+    pts.forEach((p, index) => {
+      if (Number(item.values[index] || 0) <= 0) return;
       context.beginPath();
       context.fillStyle = item.color;
-      context.arc(x, y, 2.2, 0, Math.PI * 2);
+      context.arc(p.x, p.y, 2.2, 0, Math.PI * 2);
       context.fill();
     });
   });
@@ -489,16 +542,15 @@ function drawCharts(history) {
   const samples = history.slice(-80);
   const generationValues = samples.map((item) => item.generation_tps);
   const promptValues = samples.map((item) => item.prompt_tps);
-  const generationMax = Math.max(...generationValues, 0);
-  const promptMax = Math.max(...promptValues, 0);
-  safeText("generationChartMax", `窗口峰值 ${number(generationMax)} tok/s`);
-  safeText("promptChartMax", `窗口峰值 ${number(promptMax)} tok/s`);
+  const maxTps = Math.max(...generationValues, ...promptValues, 0);
+  safeText("throughputChartMax", `窗口峰值 ${number(maxTps)} tok/s`);
+
+  // Combined throughput chart (Prefill + Decode)
   drawLineChart("generationChart", [
-    { color: "#24d5e8", values: generationValues },
+    { color: "#24d5e8", values: promptValues },
+    { color: "#a78bfa", values: generationValues },
   ]);
-  drawLineChart("promptChart", [
-    { color: "#a78bfa", values: promptValues },
-  ]);
+
   drawLineChart("loadChart", [
     { color: "#f5b942", values: samples.map((item) => item.kv_cache_usage) },
     { color: "#31d69b", values: samples.map((item) => item.running_requests) },
@@ -629,6 +681,9 @@ function drawEngineHistoryChart(engineHistory) {
 // === Power ===
 let powerStats = null;
 let powerChartRange = "week";
+let powerWHist = [];
+let powerTotalHist = [];
+let powerIntervals = null;
 
 function renderPower(power) {
   const section = byId("powerSection");
@@ -649,6 +704,26 @@ function renderPower(power) {
 
   // Main cards
   safeText("powerCurrentW", power.active_power_w != null ? number(power.active_power_w, 1) : "--");
+  safeText("ccPowerTotalW", power.active_power_w != null ? `${Math.round(power.active_power_w)}` : "--");
+
+  // Track total power for dual sparkline
+  const totalW = power.active_power_w || 0;
+  powerTotalHist.push(totalW);
+  if (powerTotalHist.length > 60) powerTotalHist.shift();
+  drawSparkline("sparkPowerTotal", powerTotalHist, "#24d5e8");
+
+  // Track power W for sparkline
+  const currentW = power.active_power_w || 0;
+  powerWHist.push(currentW);
+  if (powerWHist.length > 60) powerWHist.shift();
+  drawSparkline("sparkPowerW", powerWHist, "#24d5e8");
+
+  // Draw mini bar charts from intervals data
+  if (powerIntervals) {
+    drawMiniBarChart("miniBarToday", powerIntervals.today || [], "#31d69b");
+    drawMiniBarChart("miniBarMonth", powerIntervals.monthly || [], "#a78bfa");
+    drawMiniBarChart("miniBarYesterday", powerIntervals.yesterday || [], "#f5b942");
+  }
 
   // Detail grid
   safeText("powerVoltage", power.voltage_v != null ? `${number(power.voltage_v, 2)} V` : "-- V");
@@ -677,6 +752,50 @@ function updatePowerStatsDisplay() {
   safeText("powerYesterdayKwh", powerStats.yesterday_kwh != null ? number(powerStats.yesterday_kwh, 2) : "--");
   safeText("powerMonthKwh", powerStats.month_kwh != null ? number(powerStats.month_kwh, 1) : "--");
   drawPowerChart();
+}
+
+async function fetchPowerIntervals() {
+  try {
+    const res = await fetch("/api/power-intervals", { cache: "no-store" });
+    if (res.ok) {
+      powerIntervals = await res.json();
+      drawMiniBarChart("miniBarToday", powerIntervals.today || [], "#31d69b");
+      drawMiniBarChart("miniBarMonth", powerIntervals.monthly || [], "#a78bfa");
+      drawMiniBarChart("miniBarYesterday", powerIntervals.yesterday || [], "#f5b942");
+    }
+  } catch (e) {
+    // silently fail
+  }
+}
+
+function drawMiniBarChart(canvasId, values, color) {
+  const canvas = byId(canvasId);
+  if (!canvas || !values.length) return;
+  const ratio = window.devicePixelRatio || 1;
+  const width = canvas.offsetWidth || 200;
+  const height = canvas.offsetHeight || 30;
+  if (width <= 0 || height <= 0) return;
+  canvas.width = width * ratio;
+  canvas.height = height * ratio;
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+
+  // Only show last N bars to keep them visible
+  const maxBars = Math.min(values.length, Math.floor(width / 3));
+  const slice = values.slice(-maxBars);
+  if (!slice.length) return;
+
+  const max = Math.max(...slice, 0.01);
+  const barW = Math.max(width / slice.length - 1, 1);
+
+  slice.forEach((v, i) => {
+    const x = i * (barW + 1);
+    const barH = (Number(v || 0) / max) * (height - 2);
+    const y = height - barH;
+    ctx.fillStyle = hexToRgba(color, 0.6 + (i / slice.length) * 0.4);
+    ctx.fillRect(x, y, barW, barH);
+  });
 }
 
 function drawPowerChart() {
@@ -798,7 +917,7 @@ function initPowerChart() {
   if (toggle && panel) {
     toggle.addEventListener("click", () => {
       panel.classList.toggle("hidden");
-      toggle.querySelector("span").textContent = panel.classList.contains("hidden") ? "▼ 用电统计" : "▲ 收起统计";
+      toggle.textContent = panel.classList.contains("hidden") ? "▸ 统计" : "▾ 收起";
       if (!panel.classList.contains("hidden")) drawPowerChart();
     });
   }
@@ -934,6 +1053,8 @@ initPowerChart();
 fetchState();
 fetchLogs();
 fetchPowerStats();
+fetchPowerIntervals();
 setInterval(fetchState, 3000);
 setInterval(() => { if (autoLogs) fetchLogs(); }, 10000);
-setInterval(fetchPowerStats, 30000); // Refresh power stats every 30s
+setInterval(fetchPowerStats, 30000);
+setInterval(fetchPowerIntervals, 60000); // Refresh interval data every 60s
